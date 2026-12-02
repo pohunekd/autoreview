@@ -549,7 +549,11 @@ fn parse_reviewers(
             return Err(Error::ReviewerId { id: id.clone() });
         }
         let protocol = find_value(
-            &[Protocol::ClaudeStructured, Protocol::CodexEnvelope],
+            &[
+                Protocol::ClaudeStructured,
+                Protocol::CodexEnvelope,
+                Protocol::AgyStructured,
+            ],
             &value.protocol,
             Protocol::as_str,
         );
@@ -652,6 +656,13 @@ fn parse_pipelines(
                 pipeline: name.clone(),
             });
         };
+        if first_protocol == Protocol::AgyStructured && checkout != Checkout::Base {
+            // The agy CLI reads rule files from its working directory, which only the trusted
+            // base checkout may hold.
+            return Err(Error::AgyCheckout {
+                pipeline: name.clone(),
+            });
+        }
         if value.project_sources.is_empty() {
             return Err(Error::NoProjectSources {
                 pipeline: name.clone(),
@@ -1200,6 +1211,21 @@ notifications:
         }
     }
 
+    /// Adds an `agy-structured` reviewer and makes it the reviewer of the `main` pipeline.
+    fn with_agy(document: &str) -> String {
+        document
+            .replacen(
+                "  codex: {protocol",
+                "  agy: {protocol: agy-structured, agent_profile: agy-profile, label: Gemini, finding_prefix: G}\n  codex: {protocol",
+                1,
+            )
+            .replacen(
+                "main: {reviewers: [opus], incremental_reviewers: [opus]",
+                "main: {reviewers: [agy], incremental_reviewers: [agy]",
+                1,
+            )
+    }
+
     /// Sets on_notes comment on the acme/special rule.
     fn with_handoff(document: &str, hours: &str) -> String {
         let document =
@@ -1662,6 +1688,9 @@ notifications:
             ("unknown reviewer", valid.replacen("reviewers: [opus], incremental", "reviewers: [gpt], incremental", 1), "unknown or repeated reviewer"),
             ("shared prefix", valid.replacen("finding_prefix: X", "finding_prefix: O", 1), "share finding_prefix"),
             ("bad protocol", valid.replacen("protocol: codex-envelope", "protocol: plain", 1), "protocol must be"),
+            ("agy on a head checkout", with_agy(valid).replacen("checkout: base, verifier", "checkout: head, verifier", 1), "agy-structured reviewers need checkout: base"),
+            ("agy mixed with claude", with_agy(valid).replacen("reviewers: [agy], incremental_reviewers: [agy]", "reviewers: [agy, opus], incremental_reviewers: [agy]", 1), "same protocol"),
+            ("agy as the verifier", with_agy(valid).replacen("verifier: {reviewer: opus,", "verifier: {reviewer: agy,", 1), "verifier must use protocol"),
             ("bad checkout", valid.replacen("checkout: head", "checkout: merge", 1), "checkout must be"),
             ("null intent_check", valid.replacen("checkout: head", "checkout: head, intent_check: null", 1), "pipeline side: intent_check must be off or issues"),
             ("unknown intent_check", valid.replacen("checkout: head", "checkout: head, intent_check: pr", 1), "pipeline side: intent_check must be off or issues"),
@@ -1728,6 +1757,14 @@ notifications:
                 ),
             }
         }
+    }
+
+    #[test]
+    fn agy_reviewer_on_a_base_checkout_parses() {
+        let document = with_agy(VALID_POLICY);
+        let policy = parse(document.as_bytes(), prompts).expect("the agy policy parses");
+        let rule = policy.resolve("acme/other").expect("the rule resolves");
+        assert_eq!(rule.pipeline.protocol, crate::Protocol::AgyStructured);
     }
 
     #[test]
