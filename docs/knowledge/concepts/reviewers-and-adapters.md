@@ -383,10 +383,14 @@ the run is held by several layers and fails closed:
    covers shell commands, not necessarily the file-edit tools. Its effect is not
    verified until the live test.
 3. `--settings` with permission rules: `write_file(*)` and `edit_file(*)` are
-   denied, and `read_file(*)` is the only call allowed without approval. No
-   shell command is allowed, because a prefix rule could also match a compound
-   command (`;`, `&&`, a pipe, `$(...)`) and let a prompt-injected model run a
-   program. In print mode a tool call that needs approval is meant to be
+   denied, and no call is allowed without approval. No shell command is
+   allowed, because a prefix rule could also match a compound command (`;`,
+   `&&`, a pipe, `$(...)`) and let a prompt-injected model run a program. No
+   `read_file` rule is allowed either, because a rule names no path bound and
+   the model could read a file outside the worktree, such as the agy credential
+   in the daemon user's home, and quote it in a finding that the engine
+   publishes. Whether agy reads files of the workspace, or of any path, without
+   approval in plan mode is not verified until the live test. In print mode a tool call that needs approval is meant to be
    soft-denied: the run continues, exits 0 and writes a notice to stderr
    (unverified). The reviewer does not need a shell command to read the change:
    the adapter reads the diff itself and appends it to the prompt (see "The
@@ -423,7 +427,8 @@ the run is held by several layers and fails closed:
 
 The residual risk is a write outside the worktree, or a program run on the
 host, by a call that plan mode and the permission rules miss: a file-edit tool,
-or a shell command that runs although it needs approval. The checks above do not see it afterwards (see the
+or a shell command that runs although it needs approval, or a read of a file outside the worktree
+that agy allows without approval and the model quotes in a finding. The checks above do not see it afterwards (see the
 [threat model](../safety/threat-model.md)). The diff and the commit messages
 that reach the model are controlled by the pull request, so run the reviewer on
 a host and account that hold nothing else.
@@ -434,8 +439,12 @@ for a first review and the trusted previous head for an incremental one. After
 the checkout checks the adapter runs `git diff --no-ext-diff --no-textconv
 <diff base>...<head>` itself and appends the output to the prompt as one JSON
 string under `Pull request diff (untrusted JSON string):`, so no diff text
-starts a line of the prompt. The reviewer reads the files of the base branch
-with `read_file`; it has no file content of the head beyond the diff. A diff of
+starts a line of the prompt. The reviewer sees the diff alone, with no file
+tool and no shell command, so it reviews without the surrounding code. The
+shipped generic prompt (`prompts/generic.md`) tells a reviewer to run `git show`
+for repository guidance; the request of an agy reviewer says to ignore such
+instructions, and a pipeline prompt for agy should not ask for git commands. A
+diff of
 more than 262144 bytes is refused with the refusal `diff_too_large`, which is
 `review_diff_too_large` and is not retried, because a reviewer that saw only
 part of the change could approve the rest. A diff base that is not in the

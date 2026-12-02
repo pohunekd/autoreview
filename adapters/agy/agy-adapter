@@ -89,12 +89,14 @@ EFFORT_OPTION = "--effort"
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]*$")
 MODEL_NAME_MAXIMUM_CHARACTERS = 100
 EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
-# Permission rules of the run, as the `permissions` key of agy's settings.json: only file reads
-# are allowed without approval and file edits are denied. No shell command is allowed: a prefix
-# rule could match a compound command. A call that needs approval is soft-denied in print mode.
+# Permission rules of the run, as the `permissions` key of agy's settings.json: nothing is
+# allowed without approval and file edits are denied. A `read_file(*)` rule names no path bound
+# and could read the daemon user's credentials, and a shell prefix rule could match a compound
+# command; the change reaches the model in the prompt. A call that needs approval is
+# soft-denied in print mode.
 SESSION_SETTINGS = {
     "permissions": {
-        "allow": ["read_file(*)"],
+        "allow": [],
         "deny": ["write_file(*)", "edit_file(*)"],
     }
 }

@@ -100,11 +100,15 @@ These are not solved by autoreview. Operators must accept or mitigate them.
 
 - **An agy run may write outside the worktree or run a program.** The agy
   adapter holds the run read-only with plan mode, a sandbox for shell commands,
-  deny rules for the file-edit tools, no allowed shell command, and checks the
-  worktree before and after the run. agy documents its enforcement in print mode
-  only in part, and whether a shell call that needs approval is soft-denied is
-  not verified. A write outside the worktree, or a command that runs anyway, is
-  not detected afterwards, and the pull request controls
+  deny rules for the file-edit tools, no tool call allowed without approval (no
+  shell command and no `read_file` rule, which would name no path bound), and
+  checks the worktree before and after the run. agy documents its enforcement in
+  print mode only in part, and whether a call that needs approval is
+  soft-denied, and whether agy reads files without approval in plan mode, is
+  not verified. A write outside the worktree, a command that runs anyway, or a
+  read of a file outside the worktree (the agy credential in the home, say) that
+  the model quotes in a finding, which the engine publishes, is not detected
+  afterwards, and the pull request controls
   the diff and commit messages that steer the model. The agy credential is the
   one in the daemon user's home, so run agy reviews on a dedicated review host
   and account.

@@ -146,9 +146,9 @@ class RequestTests(unittest.TestCase):
                 with self.assertRaises(wrapper.InputFrameError):
                     wrapper.parse_profile_arguments(arguments)
 
-    def test_no_shell_command_is_allowed_without_approval(self) -> None:
+    def test_no_tool_call_is_allowed_without_approval(self) -> None:
         permissions = wrapper.SESSION_SETTINGS["permissions"]
-        self.assertEqual(permissions["allow"], ["read_file(*)"])
+        self.assertEqual(permissions["allow"], [])
 
     def test_agy_arguments_end_with_the_fixed_read_only_tail(self) -> None:
         arguments = wrapper.agy_arguments("/usr/bin/agy", PROFILE_ARGUMENTS, '{"type":"object"}')
