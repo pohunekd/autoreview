@@ -378,13 +378,24 @@ session, as for `checkout_invalid`).
 the run is held by several layers and fails closed:
 
 1. `--mode plan`, which the adapter always passes.
-2. `--sandbox`, which limits the network and the writes of shell commands. It is
-   a no-op on a host without an operating-system sandbox, and it covers shell
-   commands, not necessarily the file-edit tools.
+2. `--sandbox`, which is meant to limit the network and the writes of shell
+   commands. It is a no-op on a host without an operating-system sandbox, and it
+   covers shell commands, not necessarily the file-edit tools. Its effect is not
+   verified until the live test.
 3. `--settings` with permission rules: `write_file(*)` and `edit_file(*)` are
-   denied, and only read-only `git` commands are allowed. In print mode a tool
-   call that needs approval is soft-denied: the run continues, exits 0 and
-   writes a notice to stderr.
+   denied. The shell commands allowed without approval are the `git`
+   subcommands `status`, `diff`, `log`, `show`, `cat-file`, `merge-base`,
+   `rev-parse` and `ls-files`, each as the bare subcommand or with arguments
+   (never a bare prefix, so `git difftool` is not allowed), and `git grep` is
+   not allowed. The options that run a program or write a file (`--output`,
+   `-O`, `--open-files-in-pager`, `--ext-diff`, `--textconv`, `--exec-path`,
+   `--upload-pack`) and `git difftool` are denied. These rules are not a
+   read-only guarantee: whether agy matches a rule against the raw shell text,
+   so that a compound command (`;`, `&&`, a pipe, `$(...)`) after an allowed
+   prefix is allowed too, and whether a deny rule wins over an allow rule, are
+   not verified until the live test. In print mode a tool call that needs
+   approval is meant to be soft-denied: the run continues, exits 0 and writes a
+   notice to stderr (unverified).
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
    entry and passes none.
 5. A checkout that holds project configuration that agy loads as code or tool
@@ -395,7 +406,9 @@ the run is held by several layers and fails closed:
    and without following links, and refuses an entry named `hooks.json`,
    `mcp_config.json`, `plugins`, `plugins.json`, `skills.json` or `agents` in a
    folder `.agents`, or `settings.json`, `hooks.json` or `mcp_config.json` in a
-   folder `.gemini`, at any depth. Rule files (`AGENTS.md`, `GEMINI.md`,
+   folder `.gemini`, at any depth, comparing names without case. A link named
+   `.agents` or `.gemini` is refused at any depth, because the walk does not
+   enter it and agy would. Rule files (`AGENTS.md`, `GEMINI.md`,
    `.agents/rules/`) and skill folders (`.agents/skills/`) are text instructions
    and are not refused.
 6. Only `checkout: base`. The policy refuses an `agy-structured` pipeline with
@@ -413,10 +426,13 @@ the run is held by several layers and fails closed:
    `version_unsupported`), and no agy output.
 8. The environment rules below.
 
-The residual risk is a write outside the worktree by a file-edit tool that both
-plan mode and the deny rules miss: the checks above do not see it afterwards
-(see the [threat model](../safety/threat-model.md)). Run the reviewer on a host
-and account that hold nothing else.
+The residual risk is a write outside the worktree, or a program run on the
+host, by a call that plan mode and the permission rules miss: a file-edit tool,
+or an allowed `git` command whose arguments or a compound command the rules do
+not constrain. The checks above do not see it afterwards (see the
+[threat model](../safety/threat-model.md)). The diff and the commit messages
+that reach the model are controlled by the pull request, so run the reviewer on
+a host and account that hold nothing else.
 
 **The result.** The result line is the one of the Claude adapter, under
 `autoreview-agy/v1`, with `mode` `structured`, the exit code, the base64 stdout
