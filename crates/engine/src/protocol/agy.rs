@@ -1,6 +1,6 @@
 //! Parsing of the structured output of a finished agy (Antigravity CLI) session.
 
-// Rust guideline compliant 2026-06-26
+// Rust guideline compliant 2026-12-02
 
 use autoreview_policy::Checkout;
 use serde::Deserialize;

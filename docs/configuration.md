@@ -407,9 +407,10 @@ Bounds on what a reviewer may return and what autoreview publishes. A result
 over a bound is rejected and the reviewer gets a fresh session.
 
 Every reviewer request states the summary, title and body bounds. The schema of
-a `claude-structured` request also carries the summary bounds as `minLength`
-and `maxLength`, so Claude Code asks the reviewer again within the run when the
-summary is too short or too long.
+a `claude-structured` or `agy-structured` request also carries the summary
+bounds as `minLength` and `maxLength`, so Claude Code asks the reviewer again
+within the run when the summary is too short or too long. The engine enforces
+the bounds on an agy result itself.
 
 | Key | Meaning |
 |---|---|

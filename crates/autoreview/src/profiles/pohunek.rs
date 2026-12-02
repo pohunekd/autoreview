@@ -166,11 +166,17 @@ fn host_not_local(cause: Option<BoxError>) -> Error {
 
 /// Returns the error of the base runtime `name` that no selected official package serves.
 fn package_missing(name: &str) -> Error {
-    let message = format!(
-        "No selected official pohunek package serves {name}. From the extracted pohunek \
-release, run: pohunek plugin install runtime/packages/{name}.tar.zst --catalog \
-runtime/runtime-catalog.json --yes"
-    );
+    // The agy runtime is an official plugin of the pohunek plugin index, installed by its id;
+    // the Claude and Codex runtimes ship in the pohunek release archive.
+    let install = if name == Agent::Agy.base() {
+        format!("Run: pohunek plugin install pohunek.runtime.{name}")
+    } else {
+        format!(
+            "From the extracted pohunek release, run: pohunek plugin install \
+runtime/packages/{name}.tar.zst --catalog runtime/runtime-catalog.json --yes"
+        )
+    };
+    let message = format!("No selected official pohunek package serves {name}. {install}");
     Error::config_with_message(RUNTIME_PACKAGE_MISSING, name, message, None)
 }
 

@@ -30,7 +30,7 @@ one GitHub review with inline comments.
   the author as a comment.
 - **Incremental re-review** - a new push is reviewed against the previously
   published head; earlier findings are settled as fixed, still open or
-  answered, taking the PR discussion into account, by Claude and Codex
+  answered, taking the PR discussion into account, by Claude, Gemini and Codex
   reviewers alike.
 - **Durable state** - SQLite store, retries with backoff, approval deadlines,
   session cleanup, an hourly review-queue digest.
@@ -198,7 +198,8 @@ keeps untrusted authors behind a maintainer label.
   owner or per repository, and a different account per owner if wanted.
   Failing or expiring tokens are reported, and a failing one stops only its
   repositories.
-- Claude Code and Codex reviewers share one result contract, with the blocking
+- Claude Code, Gemini (through the Antigravity CLI) and Codex reviewers share one
+  result contract, with the blocking
   flag of each finding and the verdicts on prior findings.
 - Clean reviews that wait for a human are approved through the CLI or by an
   MCP client with the `write` scope (`autoreview mcp`); approval by GitHub

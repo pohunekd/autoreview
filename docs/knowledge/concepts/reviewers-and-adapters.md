@@ -388,8 +388,10 @@ the run is held by several layers and fails closed:
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
    entry and passes none.
 5. A checkout that holds project configuration that agy loads as code or tool
-   servers is refused, before the run and again after it, with the refusal
-   `project_config`. The adapter walks the worktree on disk, without git's index
+   servers is refused before the run with the refusal `project_config`. The
+   scan runs again after the run, behind the clean-tree check of item 7,
+   so an entry that the run itself leaves fails the run as `checkout_invalid`.
+   The adapter walks the worktree on disk, without git's index
    and without following links, and refuses an entry named `hooks.json`,
    `mcp_config.json`, `plugins`, `plugins.json`, `skills.json` or `agents` in a
    folder `.agents`, or `settings.json`, `hooks.json` or `mcp_config.json` in a
