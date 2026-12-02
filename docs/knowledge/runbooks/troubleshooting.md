@@ -355,10 +355,11 @@ A Gemini reviewer (`agy-structured`) fails in one of these ways:
 - `agy_result_invalid`: the JSON output of the run is not a finished structured
   run: its `status` is not `SUCCESS`, `structured_output` is missing or not the
   review artifact, its `response` disagrees with `structured_output`, or a key is
-  repeated. The reviewer gets a fresh session. If it keeps failing, check the agy
-  version on the review host: the adapter refuses one older than 1.5.13 with
-  `review_result_invalid: agy adapter refused the run: agy-adapter: agy 1.5.13
-  or later is required`.
+  repeated. The reviewer gets a fresh session.
+- `review_adapter_outdated` for an agy profile: the agy on the review host is
+  older than 1.5.13, or its version cannot be read. The review stops without a
+  fresh session. Update agy on the review host, then `autoreview retry` the
+  pull request.
 - `review_project_config_refused`: the checkout of the base branch holds agy
   project configuration that agy would load as code or tool servers
   (`.agents/hooks.json`, `.agents/mcp_config.json`, `.agents/plugins/`,

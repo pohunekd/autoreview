@@ -28,6 +28,7 @@ const REFUSAL_HEAD_UNAVAILABLE: &str = "head_unavailable";
 
 /// Refusal of the adapter when the review checkout holds project configuration that agy loads.
 const REFUSAL_PROJECT_CONFIG: &str = "project_config";
+const REFUSAL_VERSION_UNSUPPORTED: &str = "version_unsupported";
 
 /// Exit code of the wrapper when the adapter refuses the run.
 const EXIT_REFUSED: i64 = 64;
@@ -60,8 +61,8 @@ struct AgyEnvelope<T> {
 /// Returns `review_output_incomplete` for empty output, `review_wrapper_invalid` for a wrapper
 /// that is not the adapter's or an agy run with an exit code other than 0, `agy_result_invalid`
 /// for an envelope the engine refuses, `review_adapter_outdated` for a wrapper that did not
-/// check the review checkout, `review_head_unavailable` and `review_project_config_refused` for
-/// those refusals of the adapter, `review_result_invalid` for any other refusal, and
+/// check the review checkout or for an unsupported agy version, `review_head_unavailable` and
+/// `review_project_config_refused` for those refusals of the adapter, `review_result_invalid` for any other refusal, and
 /// `review_output_invalid` with a reason for an artifact that names another pull request or
 /// head, has no findings list or has a finding the engine refuses.
 pub(crate) fn parse_agy_output(
@@ -76,8 +77,9 @@ pub(crate) fn parse_agy_output(
 /// Reads the structured output of a finished agy session on `checkout`.
 ///
 /// A refusal of the adapter is `review_head_unavailable` for a missing head,
-/// `review_project_config_refused` for project configuration in the checkout, and
-/// `review_result_invalid` otherwise. A wrapper whose `checked_checkout` is not the name of
+/// `review_project_config_refused` for project configuration in the checkout,
+/// `review_adapter_outdated` for an unsupported agy version, and `review_result_invalid`
+/// otherwise. A wrapper whose `checked_checkout` is not the name of
 /// `checkout` is `review_adapter_outdated`. A `review_wrapper_invalid` of a run whose exit code
 /// is not 0 carries the end of its stderr; a non-empty stderr of a run with exit code 0 is
 /// allowed, because agy writes the notice of a soft-denied tool call there.
@@ -151,8 +153,8 @@ where
 
 /// The error of a wrapper with a refusal, which never carries a review.
 ///
-/// Only the adapter's exact refusals of a missing head and of project configuration stop the
-/// review; any other refusal is a run that a fresh session may repeat. Its cause is the end of
+/// Only the adapter's exact refusals of a missing head, of project configuration and of an
+/// unsupported agy version stop the review; any other refusal is a run that a fresh session may repeat. Its cause is the end of
 /// the decoded stderr, where the adapter writes its message. The stderr is untrusted, so it is
 /// bounded and neutralized, and it only goes into the log line of the refused output.
 fn adapter_refusal(wrapper: &ClaudeWrapper) -> Error {
@@ -163,6 +165,7 @@ fn adapter_refusal(wrapper: &ClaudeWrapper) -> Error {
         match wrapper.refusal.as_str() {
             REFUSAL_HEAD_UNAVAILABLE => return review_head_unavailable(),
             REFUSAL_PROJECT_CONFIG => return review_project_config_refused(),
+            REFUSAL_VERSION_UNSUPPORTED => return review_adapter_outdated(),
             _ => {}
         }
     }
@@ -434,8 +437,8 @@ mod tests {
             (
                 "version unsupported",
                 refusal("version_unsupported", 64, "", AGY_RESULT_PROTOCOL),
-                "review_result_invalid",
-                true,
+                "review_adapter_outdated",
+                false,
             ),
             (
                 "refusal under another protocol",

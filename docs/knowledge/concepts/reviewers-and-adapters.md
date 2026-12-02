@@ -438,8 +438,9 @@ The engine maps what it refuses to these codes:
   `agy_result_invalid`, which gets a fresh session.
 - An exit code other than 0 is `review_wrapper_invalid` with the end of the
   stderr in the log. The engine reads no usage limit from agy output.
-- The refusal `head_unavailable` is `review_head_unavailable` and the refusal
-  `project_config` is `review_project_config_refused`; neither gets a fresh
+- The refusal `head_unavailable` is `review_head_unavailable`, the refusal
+  `project_config` is `review_project_config_refused` and the refusal
+  `version_unsupported` is `review_adapter_outdated`; none of them gets a fresh
   session. Any other refusal is `review_result_invalid`.
 - A result line whose `checked_checkout` is not the pipeline's checkout is
   `review_adapter_outdated`.
