@@ -499,6 +499,11 @@ fn path_parts_clean(text: &str) -> bool {
         .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
+/// Returns the configuration error of a flag or variable value that the command refuses.
+fn invalid_flag(flag: &str, reason: &'static str) -> Error {
+    Error::config(CONFIGURATION_INVALID, flag, Some(reason.into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::agy_model_valid;
@@ -531,9 +536,4 @@ mod tests {
         }
         assert!(agy_model_valid(&"a".repeat(100)));
     }
-}
-
-/// Returns the configuration error of a flag or variable value that the command refuses.
-fn invalid_flag(flag: &str, reason: &'static str) -> Error {
-    Error::config(CONFIGURATION_INVALID, flag, Some(reason.into()))
 }
