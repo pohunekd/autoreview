@@ -588,7 +588,9 @@ def hold_output() -> NoReturn:
 def refuse(error: InputFrameError) -> NoReturn:
     """Ends a run that the adapter refuses with a refusal envelope.
 
-    The envelope is the only output, because pohunek reads stderr from the same terminal.
+    The envelope is the only output, because pohunek reads stderr from the same terminal. The
+    refusal is `head_unavailable`, `diff_too_large`, `project_config`, `version_unsupported` or,
+    for any other `InputFrameError`, `checkout_invalid`.
     """
     if isinstance(error, HeadUnavailableError):
         refusal = REFUSAL_HEAD_UNAVAILABLE
@@ -670,7 +672,12 @@ def main() -> NoReturn:
         check=False,
     )
     try:
-        if check_checkout(prompt, cwd) != checkout_sha:
+        try:
+            after_sha = check_checkout(prompt, cwd)
+        except ProjectConfigError as error:
+            # The run left it, so it is not the repository's configuration: a retry is fine.
+            raise InputFrameError("the agy run left project configuration in the checkout") from error
+        if after_sha != checkout_sha:
             raise InputFrameError("review checkout HEAD changed during the review")
     except InputFrameError as error:
         refuse(error)

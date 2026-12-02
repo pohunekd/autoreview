@@ -453,7 +453,12 @@ not in the checkout, or the base branch was merged into the pull request since
 then (the merge base of the base and the head moved), or the incremental diff
 is over the limit, the adapter shows the whole change from the base instead and
 leads the diff with an adapter note. Only a whole change over the limit is
-refused. A base that is not in the checkout is `head_unavailable`.
+refused. A base that is not in the checkout is refused with `head_unavailable`,
+because no diff can be made without it, and a checkout whose `HEAD` is not the
+base or a descendant of it is `checkout_invalid`. The empty folders that agy
+leaves are not trusted either: a `.agents/agents` folder that appears during the
+run is `checkout_invalid` (the run left it, a retry is fine), while one that the
+repository carries before the run is `project_config`.
 
 **The result.** The result line is the one of the Claude adapter, under
 `autoreview-agy/v1`, with `mode` `structured`, the exit code, the base64 stdout
@@ -488,8 +493,10 @@ session identity variables, the GitHub token variables, `MATRIX_ACCESS_TOKEN`
 and every `AUTOREVIEW_` variable; the variables of the runtime package, such as
 the one that turns off the auto-update, reach it. The agy credential lives in
 the home of the daemon user (`~/.gemini/`), so the account that signs in there
-is the account that runs the reviews. The output is bounded by the input limit
-of the adapter, by `session.output_max_bytes` and by `limits.result_max_bytes`.
+is the account that runs the reviews. The adapter does not cap what agy writes:
+it collects the whole stdout and stderr of the run in memory before it prints
+the result line. Only what the engine reads is bounded, by
+`session.output_max_bytes` and by `limits.result_max_bytes`.
 
 **The verifier.** `agy-structured` cannot be the verifier: the verifier stays
 `claude-structured`. A pipeline of `agy-structured` reviewers may name a Claude

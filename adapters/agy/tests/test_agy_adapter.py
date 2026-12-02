@@ -521,6 +521,10 @@ class CheckoutTests(unittest.TestCase):
 
         self.assertTrue(diff.startswith(wrapper.FULL_DIFF_NOTE))
 
+    def test_an_empty_agents_folder_left_by_the_run_is_checkout_invalid(self) -> None:
+        result, _, _ = self.run_adapter(self.prompt(), during_run="mkdir -p .agents/agents")
+        self.assert_refused(result, "checkout_invalid", "left project configuration")
+
     def test_only_a_base_checkout_line_is_accepted(self) -> None:
         for checkout in (None, "head", "base "):
             with self.subTest(checkout=checkout):

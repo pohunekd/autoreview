@@ -66,9 +66,9 @@ struct AgyEnvelope<T> {
 /// Returns `review_output_incomplete` for empty output, `review_wrapper_invalid` for a wrapper
 /// that is not the adapter's or an agy run with an exit code other than 0, `agy_result_invalid`
 /// for an envelope the engine refuses, `review_adapter_outdated` for a wrapper that did not
-/// check the review checkout or for an unsupported agy version, `review_head_unavailable` and
-/// `review_project_config_refused` and `review_diff_too_large` for those refusals of the
-/// adapter, `review_result_invalid` for any other refusal, and
+/// check the review checkout or for an unsupported agy version, `review_head_unavailable` for
+/// the refusal `head_unavailable`, `review_project_config_refused` for `project_config`,
+/// `review_diff_too_large` for `diff_too_large`, `review_result_invalid` for any other refusal, and
 /// `review_output_invalid` with a reason for an artifact that names another pull request or
 /// head, has no findings list or has a finding the engine refuses.
 pub(crate) fn parse_agy_output(
