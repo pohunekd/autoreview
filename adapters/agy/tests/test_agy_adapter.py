@@ -145,17 +145,9 @@ class RequestTests(unittest.TestCase):
                 with self.assertRaises(wrapper.InputFrameError):
                     wrapper.parse_profile_arguments(arguments)
 
-    def test_allowed_commands_are_exact_read_only_git_forms(self) -> None:
+    def test_no_shell_command_is_allowed_without_approval(self) -> None:
         permissions = wrapper.SESSION_SETTINGS["permissions"]
-        commands = [rule for rule in permissions["allow"] if rule.startswith("command(")]
-        for rule in commands:
-            with self.subTest(rule=rule):
-                self.assertRegex(rule, r"^command\(git [a-z-]+( \*)?\)$")
-        subcommands = {rule.split()[1].rstrip(")") for rule in commands}
-        self.assertEqual(subcommands, set(wrapper.ALLOWED_GIT_SUBCOMMANDS))
-        self.assertNotIn("grep", subcommands)
-        for denied in ("command(git difftool*)", "command(git * --output*)", "command(git * -O*)"):
-            self.assertIn(denied, permissions["deny"])
+        self.assertEqual(permissions["allow"], ["read_file(*)"])
 
     def test_agy_arguments_end_with_the_fixed_read_only_tail(self) -> None:
         arguments = wrapper.agy_arguments("/usr/bin/agy", PROFILE_ARGUMENTS, '{"type":"object"}')

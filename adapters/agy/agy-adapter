@@ -83,48 +83,13 @@ EFFORT_OPTION = "--effort"
 MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]*$")
 MODEL_NAME_MAXIMUM_CHARACTERS = 100
 EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
-# Git subcommands that read the repository and are allowed without approval. `git grep` is
-# absent because `-O` runs a program on the matches.
-ALLOWED_GIT_SUBCOMMANDS = (
-    "status",
-    "diff",
-    "log",
-    "show",
-    "cat-file",
-    "merge-base",
-    "rev-parse",
-    "ls-files",
-)
-# Git options that run a program or write a file; a call that carries one is denied.
-DENIED_GIT_OPTIONS = (
-    "--output",
-    "-O",
-    "--open-files-in-pager",
-    "--ext-diff",
-    "--textconv",
-    "--exec-path",
-    "--upload-pack",
-)
-# Permission rules of the run, as the `permissions` key of agy's settings.json: file edits are
-# denied and only read-only git commands are allowed without approval. A subcommand matches
-# with an argument list, never as a bare prefix, so `git diff` does not allow `git difftool`.
-# A call that needs approval is soft-denied in print mode.
+# Permission rules of the run, as the `permissions` key of agy's settings.json: only file reads
+# are allowed without approval and file edits are denied. No shell command is allowed: a prefix
+# rule could match a compound command. A call that needs approval is soft-denied in print mode.
 SESSION_SETTINGS = {
     "permissions": {
-        "allow": [
-            "read_file(*)",
-            *(
-                rule
-                for subcommand in ALLOWED_GIT_SUBCOMMANDS
-                for rule in (f"command(git {subcommand})", f"command(git {subcommand} *)")
-            ),
-        ],
-        "deny": [
-            "write_file(*)",
-            "edit_file(*)",
-            "command(git difftool*)",
-            *(f"command(git * {option}*)" for option in DENIED_GIT_OPTIONS),
-        ],
+        "allow": ["read_file(*)"],
+        "deny": ["write_file(*)", "edit_file(*)"],
     }
 }
 

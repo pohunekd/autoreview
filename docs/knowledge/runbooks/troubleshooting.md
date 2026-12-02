@@ -370,7 +370,8 @@ A Gemini reviewer (`agy-structured`) fails in one of these ways:
   repository, or review the repository with a Claude or Codex reviewer.
 - `review_result_invalid: agy adapter refused the run: agy-adapter: ...`: the
   adapter refused the checkout (`checkout_invalid`), for example a tree that is
-  not clean after the run, or an `agy` that is too old.
+  not clean after the run. An `agy` that is too old is not this case: it is
+  `review_adapter_outdated`, below, and it is not retried.
 
 ### Reviewer usage limit
 

@@ -371,8 +371,8 @@ model name may hold spaces and parentheses, as `agy models` lists it
 (`[A-Za-z0-9][A-Za-z0-9 ._()-]*`, at most 100 characters), and `--effort` is one
 of `low`, `medium`, `high`, `xhigh`, `max`. The adapter refuses an `agy` older
 than 1.5.13, the oldest release that applies `--mode` in print mode and that the
-runtime package supports, with the refusal `version_unsupported` (a fresh
-session, as for `checkout_invalid`).
+runtime package supports, with the refusal `version_unsupported`, which the engine maps to
+`review_adapter_outdated` and does not retry with a fresh session.
 
 **Read-only.** agy documents its own enforcement in print mode only in part, so
 the run is held by several layers and fails closed:
@@ -383,19 +383,14 @@ the run is held by several layers and fails closed:
    covers shell commands, not necessarily the file-edit tools. Its effect is not
    verified until the live test.
 3. `--settings` with permission rules: `write_file(*)` and `edit_file(*)` are
-   denied. The shell commands allowed without approval are the `git`
-   subcommands `status`, `diff`, `log`, `show`, `cat-file`, `merge-base`,
-   `rev-parse` and `ls-files`, each as the bare subcommand or with arguments
-   (never a bare prefix, so `git difftool` is not allowed), and `git grep` is
-   not allowed. The options that run a program or write a file (`--output`,
-   `-O`, `--open-files-in-pager`, `--ext-diff`, `--textconv`, `--exec-path`,
-   `--upload-pack`) and `git difftool` are denied. These rules are not a
-   read-only guarantee: whether agy matches a rule against the raw shell text,
-   so that a compound command (`;`, `&&`, a pipe, `$(...)`) after an allowed
-   prefix is allowed too, and whether a deny rule wins over an allow rule, are
-   not verified until the live test. In print mode a tool call that needs
-   approval is meant to be soft-denied: the run continues, exits 0 and writes a
-   notice to stderr (unverified).
+   denied, and `read_file(*)` is the only call allowed without approval. No
+   shell command is allowed, because a prefix rule could also match a compound
+   command (`;`, `&&`, a pipe, `$(...)`) and let a prompt-injected model run a
+   program. In print mode a tool call that needs approval is meant to be
+   soft-denied: the run continues, exits 0 and writes a notice to stderr
+   (unverified). Whether the shell commands that the request names (`git diff`,
+   `git show`) are soft-denied too, and so whether the reviewer can read the
+   head at all, is confirmed in the live test.
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
    entry and passes none.
 5. A checkout that holds project configuration that agy loads as code or tool
@@ -428,8 +423,7 @@ the run is held by several layers and fails closed:
 
 The residual risk is a write outside the worktree, or a program run on the
 host, by a call that plan mode and the permission rules miss: a file-edit tool,
-or an allowed `git` command whose arguments or a compound command the rules do
-not constrain. The checks above do not see it afterwards (see the
+or a shell command that runs although it needs approval. The checks above do not see it afterwards (see the
 [threat model](../safety/threat-model.md)). The diff and the commit messages
 that reach the model are controlled by the pull request, so run the reviewer on
 a host and account that hold nothing else.
