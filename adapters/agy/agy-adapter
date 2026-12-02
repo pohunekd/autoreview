@@ -53,6 +53,11 @@ CHECKOUT_BASE = "base"
 # prompt. A change over this many bytes of diff is refused rather than shown in part.
 DIFF_MAXIMUM_BYTES = 262144
 DIFF_SECTION_TITLE = "Pull request diff (untrusted JSON string):"
+# Leads the diff when an incremental range cannot be used and the whole change is shown.
+FULL_DIFF_NOTE = (
+    "[Adapter note: the range since the previous review was not usable, so this is the "
+    "whole change from the base.]\n"
+)
 REFUSAL_DIFF_TOO_LARGE = "diff_too_large"
 # The engine reads the refusal field of the result envelope by these exact values.
 REFUSAL_HEAD_UNAVAILABLE = "head_unavailable"
@@ -90,14 +95,13 @@ MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]*$")
 MODEL_NAME_MAXIMUM_CHARACTERS = 100
 EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Permission rules of the run, as the `permissions` key of agy's settings.json: nothing is
-# allowed without approval and file edits are denied. A `read_file(*)` rule names no path bound
-# and could read the daemon user's credentials, and a shell prefix rule could match a compound
-# command; the change reaches the model in the prompt. A call that needs approval is
-# soft-denied in print mode.
+# allowed, and file reads, file edits and shell commands are denied outright. A `read_file(*)`
+# rule names no path bound and could read the daemon user's credentials; the change reaches the
+# model in the prompt, so the run needs no tool.
 SESSION_SETTINGS = {
     "permissions": {
         "allow": [],
-        "deny": ["write_file(*)", "edit_file(*)"],
+        "deny": ["read_file(*)", "write_file(*)", "edit_file(*)", "command(*)"],
     }
 }
 
@@ -330,13 +334,49 @@ def read_change_diff(prompt: str, cwd: str) -> str:
     is refused with `DiffTooLargeError`.
     """
     diff_base = trusted_diff_base_sha(prompt)
+    base = trusted_base_sha(prompt)
     head = trusted_head_sha(prompt)
+    if diff_base != base:
+        if incremental_range_usable(diff_base, base, head, cwd):
+            try:
+                return run_change_diff(diff_base, head, cwd)
+            except DiffTooLargeError:
+                pass
+        return FULL_DIFF_NOTE + run_change_diff(base, head, cwd)
+    return run_change_diff(base, head, cwd)
+
+
+def merge_base(first: str, second: str, cwd: str) -> str | None:
+    completed = subprocess.run(
+        git_command("merge-base", first, second),
+        capture_output=True,
+        check=False,
+        cwd=cwd,
+    )
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.decode("utf-8", errors="replace").strip()
+
+
+def incremental_range_usable(diff_base: str, base: str, head: str, cwd: str) -> bool:
+    """Tells whether `diff_base...head` holds only the pull request's own later changes.
+
+    The range is not usable when the previous head is missing from the checkout or when the
+    base branch was merged into the pull request since then: that diff would carry the base
+    branch's changes as part of the change.
+    """
     if not commit_available(diff_base, cwd):
+        return False
+    previous = merge_base(base, diff_base, cwd)
+    return previous is not None and previous == merge_base(base, head, cwd)
+
+
+def run_change_diff(start: str, head: str, cwd: str) -> str:
+    """Returns `git diff start...head`, refusing one over `DIFF_MAXIMUM_BYTES`."""
+    if not commit_available(start, cwd):
         raise HeadUnavailableError("trusted diff base is unavailable in the review checkout")
     process = subprocess.Popen(
-        git_command(
-            "diff", "--no-ext-diff", "--no-textconv", "--no-color", f"{diff_base}...{head}", "--"
-        ),
+        git_command("diff", "--no-ext-diff", "--no-textconv", "--no-color", f"{start}...{head}", "--"),
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         cwd=cwd,

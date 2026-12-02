@@ -382,17 +382,17 @@ the run is held by several layers and fails closed:
    commands. It is a no-op on a host without an operating-system sandbox, and it
    covers shell commands, not necessarily the file-edit tools. Its effect is not
    verified until the live test.
-3. `--settings` with permission rules: `write_file(*)` and `edit_file(*)` are
-   denied, and no call is allowed without approval. No shell command is
-   allowed, because a prefix rule could also match a compound command (`;`,
-   `&&`, a pipe, `$(...)`) and let a prompt-injected model run a program. No
-   `read_file` rule is allowed either, because a rule names no path bound and
-   the model could read a file outside the worktree, such as the agy credential
-   in the daemon user's home, and quote it in a finding that the engine
-   publishes. Whether agy reads files of the workspace, or of any path, without
-   approval in plan mode is not verified until the live test. In print mode a tool call that needs approval is meant to be
-   soft-denied: the run continues, exits 0 and writes a notice to stderr
-   (unverified). The reviewer does not need a shell command to read the change:
+3. `--settings` with permission rules: the allow list is empty, and
+   `read_file(*)`, `write_file(*)`, `edit_file(*)` and `command(*)` are denied
+   outright. No shell command or file read is allowed, because a prefix rule
+   could match a compound command (`;`, `&&`, a pipe, `$(...)`) and a
+   `read_file` rule names no path bound, so a prompt-injected model could read a
+   file outside the worktree, such as the agy credential in the daemon user's
+   home, and quote it in a finding that the engine publishes. That the deny
+   rules match these tool names and refuse the calls in plan mode is not
+   verified until the live test. In print mode a tool call that needs approval
+   is meant to be soft-denied: the run continues, exits 0 and writes a notice
+   to stderr (unverified). The reviewer does not need a shell command to read the change:
    the adapter reads the diff itself and appends it to the prompt (see "The
    change" below).
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
@@ -447,8 +447,13 @@ instructions, and a pipeline prompt for agy should not ask for git commands. A
 diff of
 more than 262144 bytes is refused with the refusal `diff_too_large`, which is
 `review_diff_too_large` and is not retried, because a reviewer that saw only
-part of the change could approve the rest. A diff base that is not in the
-checkout is `head_unavailable`.
+part of the change could approve the rest. The incremental range is used only
+when it holds the pull request's own later changes. When the previous head is
+not in the checkout, or the base branch was merged into the pull request since
+then (the merge base of the base and the head moved), or the incremental diff
+is over the limit, the adapter shows the whole change from the base instead and
+leads the diff with an adapter note. Only a whole change over the limit is
+refused. A base that is not in the checkout is `head_unavailable`.
 
 **The result.** The result line is the one of the Claude adapter, under
 `autoreview-agy/v1`, with `mode` `structured`, the exit code, the base64 stdout

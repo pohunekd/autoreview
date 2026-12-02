@@ -149,6 +149,8 @@ class RequestTests(unittest.TestCase):
     def test_no_tool_call_is_allowed_without_approval(self) -> None:
         permissions = wrapper.SESSION_SETTINGS["permissions"]
         self.assertEqual(permissions["allow"], [])
+        for rule in ("read_file(*)", "write_file(*)", "edit_file(*)", "command(*)"):
+            self.assertIn(rule, permissions["deny"])
 
     def test_agy_arguments_end_with_the_fixed_read_only_tail(self) -> None:
         arguments = wrapper.agy_arguments("/usr/bin/agy", PROFILE_ARGUMENTS, '{"type":"object"}')
@@ -471,13 +473,53 @@ class CheckoutTests(unittest.TestCase):
         self.assert_refused(result, "checkout_invalid", "diff base")
         self.assertFalse(self.agy_ran())
 
-    def test_a_diff_base_missing_from_the_checkout_is_refused(self) -> None:
-        prompt = self.prompt().replace(
-            f"- Trusted diff base SHA: {self.base_sha}", f"- Trusted diff base SHA: {'1' * 40}"
+    def with_diff_base(self, sha: str) -> str:
+        return self.prompt().replace(
+            f"- Trusted diff base SHA: {self.base_sha}", f"- Trusted diff base SHA: {sha}"
         )
-        result, _, _ = self.run_adapter(prompt)
-        self.assert_refused(result, "head_unavailable", "diff base is unavailable")
-        self.assertFalse(self.agy_ran())
+
+    def test_a_previous_head_missing_from_the_checkout_falls_back_to_the_full_diff(self) -> None:
+        diff = wrapper.read_change_diff(self.with_diff_base("1" * 40), str(self.checkout))
+        self.assertTrue(diff.startswith(wrapper.FULL_DIFF_NOTE))
+        self.assertIn("+changed line", diff)
+
+    def test_an_incremental_diff_is_the_range_from_the_previous_head(self) -> None:
+        self.git(self.checkout, "fetch", "--quiet", "origin", "refs/pull/9/head")
+        later = self.root / "later"
+        self.git(self.root, "clone", "--quiet", str(self.root / "origin.git"), str(later))
+        self.git(later, "checkout", "--quiet", "--detach", self.head_sha)
+        (later / "second.txt").write_text("second line\n", encoding="utf-8")
+        self.git(later, "add", "second.txt")
+        new_head = self.commit(later, "second change")
+        self.git(later, "push", "--quiet", "origin", f"{new_head}:refs/pull/9/head")
+        self.git(self.checkout, "fetch", "--quiet", "origin", "refs/pull/9/head")
+        prompt = self.with_diff_base(self.head_sha).replace(
+            f"- Trusted head SHA: {self.head_sha}", f"- Trusted head SHA: {new_head}"
+        )
+
+        diff = wrapper.read_change_diff(prompt, str(self.checkout))
+
+        self.assertIn("+second line", diff)
+        self.assertNotIn("+changed line", diff)
+
+    def test_an_incremental_range_with_a_merged_in_base_update_shows_the_whole_change(self) -> None:
+        later = self.root / "later"
+        self.git(self.root, "clone", "--quiet", str(self.root / "origin.git"), str(later))
+        self.git(later, "checkout", "--quiet", "--detach", self.head_sha)
+        self.git(later, "fetch", "--quiet", "origin", "main")
+        self.git(later, *COMMITTER, *UNSIGNED, "merge", "--quiet", "--no-edit", self.tip_sha)
+        merged = self.git(later, "rev-parse", "HEAD")
+        self.git(later, "push", "--quiet", "origin", f"{merged}:refs/pull/9/head")
+        self.git(self.checkout, "fetch", "--quiet", "origin", "refs/pull/9/head")
+        prompt = (
+            self.with_diff_base(self.head_sha)
+            .replace(f"- Trusted head SHA: {self.head_sha}", f"- Trusted head SHA: {merged}")
+            .replace(f"- Trusted base SHA: {self.base_sha}", f"- Trusted base SHA: {self.tip_sha}")
+        )
+
+        diff = wrapper.read_change_diff(prompt, str(self.checkout))
+
+        self.assertTrue(diff.startswith(wrapper.FULL_DIFF_NOTE))
 
     def test_only_a_base_checkout_line_is_accepted(self) -> None:
         for checkout in (None, "head", "base "):
