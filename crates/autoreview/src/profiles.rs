@@ -59,6 +59,8 @@ pub(crate) enum Agent {
     Claude,
     /// Codex, for `codex-envelope` reviewers.
     Codex,
+    /// The Antigravity CLI (`agy`), for `agy-structured` reviewers.
+    Agy,
 }
 
 impl Agent {
@@ -67,6 +69,7 @@ impl Agent {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Agy => "agy",
         }
     }
 }
@@ -82,7 +85,7 @@ pub(crate) enum Effort {
     High,
     /// A higher level.
     Xhigh,
-    /// The highest level, Claude Code only.
+    /// The highest level, for Claude Code and agy; Codex does not accept it.
     Max,
 }
 
@@ -117,7 +120,7 @@ pub(crate) struct InstallArguments {
     /// The effort level of the review run.
     #[arg(long, value_enum, value_name = "EFFORT")]
     pub(crate) effort: Effort,
-    /// Absolute path of the Claude Code or Codex executable that the adapter runs.
+    /// Absolute path of the Claude Code, Codex or agy executable that the adapter runs.
     #[arg(long, value_name = "PATH")]
     pub(crate) agent_binary: PathBuf,
     /// The largest request the adapter accepts, in bytes.
@@ -197,6 +200,8 @@ pub(crate) struct Settings {
 pub(crate) enum Runtime {
     /// The Claude adapter.
     Claude,
+    /// The agy adapter.
+    Agy,
     /// The Codex adapter.
     Codex {
         /// The largest report the adapter prints, in bytes.
@@ -211,6 +216,7 @@ impl Runtime {
     pub(crate) fn agent(self) -> Agent {
         match self {
             Self::Claude => Agent::Claude,
+            Self::Agy => Agent::Agy,
             Self::Codex { .. } => Agent::Codex,
         }
     }
@@ -274,7 +280,8 @@ pub(crate) fn settings(arguments: &InstallArguments) -> Result<Settings, Error> 
         arguments.maximum_retention_seconds,
     ) {
         (Agent::Claude, None, None) => Runtime::Claude,
-        (Agent::Claude, _, _) => {
+        (Agent::Agy, None, None) => Runtime::Agy,
+        (Agent::Claude | Agent::Agy, _, _) => {
             return Err(command_invalid(Some(
                 "--maximum-result-bytes and --maximum-retention-seconds are Codex options".into(),
             )));
@@ -314,11 +321,21 @@ pub(crate) fn settings(arguments: &InstallArguments) -> Result<Settings, Error> 
             "must match [A-Za-z0-9][A-Za-z0-9._-]*",
         ));
     }
-    if !identifier_valid(&arguments.model) {
-        return Err(invalid_flag(
-            "--model",
+    // An agy model name may hold spaces and parentheses, as `agy models` lists it; the profile
+    // quotes it and the adapter passes it as one argument.
+    let (model_valid, model_rule) = if runtime.agent() == Agent::Agy {
+        (
+            agy_model_valid(&arguments.model),
+            "must match [A-Za-z0-9][A-Za-z0-9 ._()-]* and have at most 100 characters",
+        )
+    } else {
+        (
+            identifier_valid(&arguments.model),
             "must match [A-Za-z0-9][A-Za-z0-9._-]*",
-        ));
+        )
+    };
+    if !model_valid {
+        return Err(invalid_flag("--model", model_rule));
     }
     if runtime.agent() == Agent::Codex && arguments.effort == Effort::Max {
         return Err(invalid_flag(
@@ -335,6 +352,22 @@ pub(crate) fn settings(arguments: &InstallArguments) -> Result<Settings, Error> 
         maximum_input_bytes: arguments.maximum_input_bytes,
         runtime,
     })
+}
+
+/// The longest agy model name `--model` accepts, in characters; the adapter enforces the same
+/// bound.
+const AGY_MODEL_MAXIMUM_CHARACTERS: usize = 100;
+
+/// Reports whether `model` is an agy model name: an ASCII letter or digit, then ASCII letters,
+/// digits, spaces and `._()-`, within `AGY_MODEL_MAXIMUM_CHARACTERS`.
+pub(crate) fn agy_model_valid(model: &str) -> bool {
+    let mut characters = model.chars();
+    characters
+        .next()
+        .is_some_and(|first| first.is_ascii_alphanumeric())
+        && model.chars().count() <= AGY_MODEL_MAXIMUM_CHARACTERS
+        && characters
+            .all(|character| character.is_ascii_alphanumeric() || " ._()-".contains(character))
 }
 
 /// Returns `path` as text when it names, by an absolute path, a regular file that this user
@@ -464,6 +497,40 @@ fn base_directory(
 fn path_parts_clean(text: &str) -> bool {
     text.strip_prefix('/')
         .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::agy_model_valid;
+
+    #[test]
+    fn agy_model_names_follow_the_adapter_rule() {
+        for valid in [
+            "gemini-3-pro",
+            "Gemini 3 Pro",
+            "Gemini 3 Pro (High)",
+            "a",
+            "G1.5_x",
+        ] {
+            assert!(agy_model_valid(valid), "{valid:?} must be accepted");
+        }
+        let too_long = "a".repeat(101);
+        for invalid in [
+            "",
+            " Gemini",
+            "-gemini",
+            "a;b",
+            "a\nb",
+            "a\tb",
+            "a/b",
+            "a\"b",
+            "Gemini\u{e9}",
+            &too_long,
+        ] {
+            assert!(!agy_model_valid(invalid), "{invalid:?} must be refused");
+        }
+        assert!(agy_model_valid(&"a".repeat(100)));
+    }
 }
 
 /// Returns the configuration error of a flag or variable value that the command refuses.

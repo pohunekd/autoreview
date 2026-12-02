@@ -16,6 +16,9 @@ use crate::failed;
 /// The Claude adapter that a Claude profile starts, as the repository holds it.
 const CLAUDE_ADAPTER: &[u8] = include_bytes!("../../../../adapters/claude/claude-adapter");
 
+/// The agy adapter that an agy profile starts, as the repository holds it.
+const AGY_ADAPTER: &[u8] = include_bytes!("../../../../adapters/agy/agy-adapter");
+
 /// The Codex adapter that a Codex profile starts, as the repository holds it.
 const CODEX_ADAPTER: &[u8] = include_bytes!("../../../../adapters/codex/codex-adapter");
 
@@ -25,9 +28,11 @@ pub(super) const MARKER_PREFIX: &str = "# Written by autoreview profiles install
 /// The profile keys that pohunek rewrites when it pins or repins a package.
 const PIN_KEYS: [&str; 2] = ["package", "digest"];
 
-/// The detection manifest of a Claude profile: no rules, because the adapter renders no prompt.
+/// The detection manifest of a Claude or agy profile: no rules, because the adapter renders no
+/// prompt.
 ///
-/// It equals `MANIFEST_CONTENT` of `adapters/claude/render_profile.py`.
+/// It equals `MANIFEST_CONTENT` of `adapters/claude/render_profile.py` and of
+/// `adapters/agy/render_profile.py`.
 pub(super) const MANIFEST_BODY: &str = "# An empty rule list intentionally disables detection: \
 the wrapper never renders a\n# prompt box, so the initial input must not wait for one.\n\
 rules = []\n";
@@ -37,6 +42,9 @@ const PERMISSION_MODE: [&str; 2] = ["--permission-mode", "plan"];
 
 /// Delay before the Claude adapter's submit key, as `adapters/claude/render_profile.py` sets it.
 const CLAUDE_SUBMIT_DELAY_MS: u32 = 0;
+
+/// Delay before the agy adapter's submit key, as `adapters/agy/render_profile.py` sets it.
+const AGY_SUBMIT_DELAY_MS: u32 = 0;
 
 /// Delay before the Codex adapter's submit key, as `adapters/codex/render_profile.py` sets it.
 const CODEX_SUBMIT_DELAY_MS: u32 = 150;
@@ -80,6 +88,7 @@ pub(super) fn plan(
     let (file_name, adapter) = match agent {
         Agent::Claude => ("claude-adapter", CLAUDE_ADAPTER),
         Agent::Codex => ("codex-adapter", CODEX_ADAPTER),
+        Agent::Agy => ("agy-adapter", AGY_ADAPTER),
     };
     let program_path = adapters.join(file_name);
     let program = program_path
@@ -108,7 +117,9 @@ pub(super) fn plan(
             Kind::Owned,
         ),
     ];
-    let manifest = (agent == Agent::Claude).then_some(name);
+    // The Claude and agy runtime packages wait for a rendered prompt box, which their adapters
+    // never render, so their profiles carry the empty detection manifest.
+    let manifest = (agent != Agent::Codex).then_some(name);
     if manifest.is_some() {
         let manifests = agents.join("manifests");
         directories.push(Directory::new(manifests.clone(), false));
@@ -163,6 +174,10 @@ pub(super) fn render_profile(
             arguments.extend(PERMISSION_MODE.map(str::to_owned));
             arguments.extend(["--model", model, "--effort", effort].map(str::to_owned));
             CLAUDE_SUBMIT_DELAY_MS
+        }
+        Runtime::Agy => {
+            arguments.extend(["--model", model, "--effort", effort].map(str::to_owned));
+            AGY_SUBMIT_DELAY_MS
         }
         Runtime::Codex {
             maximum_result_bytes,
@@ -239,4 +254,40 @@ pub(super) fn written_by_us(text: &str) -> bool {
         return false;
     };
     digest == body_digest(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Effort, Pin, Runtime, Settings};
+    use super::{MANIFEST_BODY, render_profile, written_by_us};
+
+    /// The profile `profiles install --agent agy` writes equals the golden file that
+    /// `adapters/agy/render_profile.py` is tested against.
+    #[test]
+    fn agy_profile_equals_the_golden_file_of_the_python_renderer() {
+        let pin = Pin {
+            package: "pohunek.runtime.agy".to_owned(),
+            digest: format!("sha256:{}", "0123456789abcdef".repeat(4)),
+        };
+        let settings = Settings {
+            model: "Gemini 3 Pro".to_owned(),
+            effort: Effort::High,
+            agent_binary: "/usr/local/bin/agy".to_owned(),
+            maximum_input_bytes: 1_048_576,
+            runtime: Runtime::Agy,
+        };
+        let program = "/home/review/.local/share/autoreview/adapters/autoreview-gemini/agy-adapter";
+
+        let text = render_profile(&pin, &settings, program, Some("autoreview-gemini"))
+            .expect("the profile renders");
+
+        let golden = include_str!("../../../../adapters/agy/tests/installed-profile.toml");
+        let (_, body) = text
+            .split_once('\n')
+            .expect("the profile has a marker line");
+        assert_eq!(body, golden);
+        assert!(written_by_us(&text), "the marker must match the body");
+        let manifest = include_str!("../../../../adapters/agy/tests/installed-manifest.toml");
+        assert_eq!(MANIFEST_BODY, manifest);
+    }
 }
