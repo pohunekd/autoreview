@@ -291,6 +291,14 @@ pub(crate) fn review_project_config_refused() -> Error {
     Error::workflow("review_project_config_refused", true, None)
 }
 
+/// The error of a run that the adapter refused because the diff of the change is over its size
+/// limit, so the reviewer could not have seen all of it.
+///
+/// The same head gives the same diff, so a fresh run is refused the same way. It is permanent.
+pub(crate) fn review_diff_too_large() -> Error {
+    Error::workflow("review_diff_too_large", true, None)
+}
+
 /// The error of a result from an adapter older than the one the engine ships.
 ///
 /// It is not retried: a fresh run of the same adapter writes the same result.

@@ -388,9 +388,9 @@ the run is held by several layers and fails closed:
    command (`;`, `&&`, a pipe, `$(...)`) and let a prompt-injected model run a
    program. In print mode a tool call that needs approval is meant to be
    soft-denied: the run continues, exits 0 and writes a notice to stderr
-   (unverified). Whether the shell commands that the request names (`git diff`,
-   `git show`) are soft-denied too, and so whether the reviewer can read the
-   head at all, is confirmed in the live test.
+   (unverified). The reviewer does not need a shell command to read the change:
+   the adapter reads the diff itself and appends it to the prompt (see "The
+   change" below).
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
    entry and passes none.
 5. A checkout that holds project configuration that agy loads as code or tool
@@ -417,8 +417,8 @@ the run is held by several layers and fails closed:
    `HEAD` after the run. The clean check also counts ignored files, so a write
    to an ignored file fails the run. A refused checkout prints one result line
    with exit code 64, the reason in `stderr_base64` and the field `refusal`
-   (`head_unavailable`, `checkout_invalid`, `project_config` or
-   `version_unsupported`), and no agy output.
+   (`head_unavailable`, `checkout_invalid`, `project_config`,
+   `version_unsupported` or `diff_too_large`), and no agy output.
 8. The environment rules below.
 
 The residual risk is a write outside the worktree, or a program run on the
@@ -427,6 +427,19 @@ or a shell command that runs although it needs approval. The checks above do not
 [threat model](../safety/threat-model.md)). The diff and the commit messages
 that reach the model are controlled by the pull request, so run the reviewer on
 a host and account that hold nothing else.
+
+**The change.** The reviewer has no shell command, so it cannot run `git diff`.
+The request carries a trusted line `- Trusted diff base SHA:`, the trusted base
+for a first review and the trusted previous head for an incremental one. After
+the checkout checks the adapter runs `git diff --no-ext-diff --no-textconv
+<diff base>...<head>` itself and appends the output to the prompt as one JSON
+string under `Pull request diff (untrusted JSON string):`, so no diff text
+starts a line of the prompt. The reviewer reads the files of the base branch
+with `read_file`; it has no file content of the head beyond the diff. A diff of
+more than 262144 bytes is refused with the refusal `diff_too_large`, which is
+`review_diff_too_large` and is not retried, because a reviewer that saw only
+part of the change could approve the rest. A diff base that is not in the
+checkout is `head_unavailable`.
 
 **The result.** The result line is the one of the Claude adapter, under
 `autoreview-agy/v1`, with `mode` `structured`, the exit code, the base64 stdout
@@ -450,7 +463,8 @@ The engine maps what it refuses to these codes:
   stderr in the log. The engine reads no usage limit from agy output.
 - The refusal `head_unavailable` is `review_head_unavailable`, the refusal
   `project_config` is `review_project_config_refused` and the refusal
-  `version_unsupported` is `review_adapter_outdated`; none of them gets a fresh
+  `version_unsupported` is `review_adapter_outdated`, and the refusal
+  `diff_too_large` is `review_diff_too_large`; none of them gets a fresh
   session. Any other refusal is `review_result_invalid`.
 - A result line whose `checked_checkout` is not the pipeline's checkout is
   `review_adapter_outdated`.

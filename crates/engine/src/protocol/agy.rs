@@ -13,7 +13,8 @@ use crate::protocol::claude::{ClaudeArtifact, ClaudeWrapper, result_from_artifac
 use crate::protocol::reason::trailing_reason;
 use crate::protocol::request::checkout_name;
 use crate::protocol::validate::{
-    review_adapter_outdated, review_head_unavailable, review_project_config_refused,
+    review_adapter_outdated, review_diff_too_large, review_head_unavailable,
+    review_project_config_refused,
 };
 use crate::protocol::{decode_go_base64, go_utf8_lossy, refuse_case_variant_keys};
 
@@ -29,6 +30,10 @@ const REFUSAL_HEAD_UNAVAILABLE: &str = "head_unavailable";
 /// Refusal of the adapter when the review checkout holds project configuration that agy loads.
 const REFUSAL_PROJECT_CONFIG: &str = "project_config";
 const REFUSAL_VERSION_UNSUPPORTED: &str = "version_unsupported";
+
+/// Refusal of the adapter when the diff of the change is over its size limit, so the reviewer
+/// could not see all of it.
+const REFUSAL_DIFF_TOO_LARGE: &str = "diff_too_large";
 
 /// Exit code of the wrapper when the adapter refuses the run.
 const EXIT_REFUSED: i64 = 64;
@@ -62,7 +67,8 @@ struct AgyEnvelope<T> {
 /// that is not the adapter's or an agy run with an exit code other than 0, `agy_result_invalid`
 /// for an envelope the engine refuses, `review_adapter_outdated` for a wrapper that did not
 /// check the review checkout or for an unsupported agy version, `review_head_unavailable` and
-/// `review_project_config_refused` for those refusals of the adapter, `review_result_invalid` for any other refusal, and
+/// `review_project_config_refused` and `review_diff_too_large` for those refusals of the
+/// adapter, `review_result_invalid` for any other refusal, and
 /// `review_output_invalid` with a reason for an artifact that names another pull request or
 /// head, has no findings list or has a finding the engine refuses.
 pub(crate) fn parse_agy_output(
@@ -166,6 +172,7 @@ fn adapter_refusal(wrapper: &ClaudeWrapper) -> Error {
             REFUSAL_HEAD_UNAVAILABLE => return review_head_unavailable(),
             REFUSAL_PROJECT_CONFIG => return review_project_config_refused(),
             REFUSAL_VERSION_UNSUPPORTED => return review_adapter_outdated(),
+            REFUSAL_DIFF_TOO_LARGE => return review_diff_too_large(),
             _ => {}
         }
     }
@@ -433,6 +440,12 @@ mod tests {
                 refusal("checkout_invalid", 64, "", AGY_RESULT_PROTOCOL),
                 "review_result_invalid",
                 true,
+            ),
+            (
+                "diff too large",
+                refusal("diff_too_large", 64, "", AGY_RESULT_PROTOCOL),
+                "review_diff_too_large",
+                false,
             ),
             (
                 "version unsupported",

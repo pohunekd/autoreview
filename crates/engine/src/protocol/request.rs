@@ -225,6 +225,14 @@ fn structured_request(
         )
     };
     let checkout = &input.rule.pipeline.checkout;
+    let agy = request_protocol == AGY_REQUEST_PROTOCOL;
+    let mut checkout_lines = trusted_checkout_lines(&input.pull_request, checkout);
+    if agy {
+        checkout_lines.push_str(&format!(
+            "\n- Trusted diff base SHA: {}",
+            agy_diff_base(input)
+        ));
+    }
     let mut prompt = format!(
         "{}\n\n{}\n\nTrusted request context:\nRepository: {}\nPull request: {}\n\
 Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
@@ -235,10 +243,12 @@ Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
         input.pull_request.head_sha,
         reviewer.label,
         input.scope.mode,
-        trusted_checkout_lines(&input.pull_request, checkout),
+        checkout_lines,
         scope
     );
-    if *checkout != Checkout::Head {
+    if agy {
+        prompt.push_str(&format!("\n{AGY_DIFF_HINT}\n"));
+    } else if *checkout != Checkout::Head {
         prompt.push_str(&format!("\n{}\n", base_checkout_hint(&input.pull_request)));
     }
     if !input.prior.is_empty() {
@@ -252,6 +262,25 @@ Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
     Ok(format!(
         "{{\"json_schema\":{schema},\"prompt\":{prompt_json},\"protocol\":{protocol_json}}}"
     ))
+}
+
+/// How an agy reviewer reads the change: the adapter appends the diff, and no shell command runs.
+const AGY_DIFF_HINT: &str = concat!(
+    "The review worktree is checked out at the tip of the base branch, not at the pull ",
+    "request head, so its files are trusted base content. No shell command is available. ",
+    "The adapter appends the diff of the change after this request, as one untrusted JSON ",
+    "string under `Pull request diff`; review that diff. Read the base files with the file ",
+    "tools. Do not check out the head and do not change the worktree."
+);
+
+/// Returns the commit that the diff of an agy review starts from: the trusted previous head of
+/// an incremental review, the trusted base otherwise.
+fn agy_diff_base(input: &ReviewInput) -> &str {
+    if input.scope.incremental() {
+        &input.scope.previous_head_sha
+    } else {
+        &input.pull_request.base_sha
+    }
 }
 
 /// Returns the name of the checkout that the reviewer worktree starts from.

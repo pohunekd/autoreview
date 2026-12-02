@@ -47,7 +47,13 @@ DROPPED_ENVIRONMENT_PREFIX = "AUTOREVIEW_"
 TRUSTED_HEAD_PATTERN = re.compile(r"(?m)^- Trusted head SHA: ([0-9a-f]{40})$")
 TRUSTED_BASE_PATTERN = re.compile(r"(?m)^- Trusted base SHA: ([0-9a-f]{40})$")
 TRUSTED_CHECKOUT_PATTERN = re.compile(r"(?m)^- Trusted checkout: (.*)$")
+TRUSTED_DIFF_BASE_PATTERN = re.compile(r"(?m)^- Trusted diff base SHA: ([0-9a-f]{40})$")
 CHECKOUT_BASE = "base"
+# The run has no shell command, so the adapter reads the change with git and appends it to the
+# prompt. A change over this many bytes of diff is refused rather than shown in part.
+DIFF_MAXIMUM_BYTES = 262144
+DIFF_SECTION_TITLE = "Pull request diff (untrusted JSON string):"
+REFUSAL_DIFF_TOO_LARGE = "diff_too_large"
 # The engine reads the refusal field of the result envelope by these exact values.
 REFUSAL_HEAD_UNAVAILABLE = "head_unavailable"
 REFUSAL_CHECKOUT_INVALID = "checkout_invalid"
@@ -104,6 +110,10 @@ class HeadUnavailableError(InputFrameError):
 
 class ProjectConfigError(InputFrameError):
     """Raised when the review checkout carries project configuration that agy would load."""
+
+
+class DiffTooLargeError(InputFrameError):
+    """Raised when the diff of the change is over `DIFF_MAXIMUM_BYTES`."""
 
 
 class VersionUnsupportedError(InputFrameError):
@@ -303,6 +313,49 @@ def trusted_base_sha(prompt: str) -> str:
     return matches[0]
 
 
+def trusted_diff_base_sha(prompt: str) -> str:
+    matches = TRUSTED_DIFF_BASE_PATTERN.findall(prompt)
+    if len(matches) != 1:
+        raise InputFrameError("trusted diff base is missing or ambiguous")
+    return matches[0]
+
+
+def read_change_diff(prompt: str, cwd: str) -> str:
+    """Returns the diff from the trusted diff base to the trusted head, at most `DIFF_MAXIMUM_BYTES`.
+
+    The model has no shell command, so this is how it sees the change. External diff programs
+    and text conversion are off, so the checkout's attributes run nothing. A diff over the limit
+    is refused with `DiffTooLargeError`.
+    """
+    diff_base = trusted_diff_base_sha(prompt)
+    head = trusted_head_sha(prompt)
+    if not commit_available(diff_base, cwd):
+        raise HeadUnavailableError("trusted diff base is unavailable in the review checkout")
+    process = subprocess.Popen(
+        git_command(
+            "diff", "--no-ext-diff", "--no-textconv", "--no-color", f"{diff_base}...{head}", "--"
+        ),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=cwd,
+    )
+    assert process.stdout is not None
+    with process.stdout:
+        data = process.stdout.read(DIFF_MAXIMUM_BYTES + 1)
+    if len(data) > DIFF_MAXIMUM_BYTES:
+        process.kill()
+        process.wait()
+        raise DiffTooLargeError("the change is larger than the adapter puts into the request")
+    if process.wait() != 0:
+        raise InputFrameError("the diff of the change cannot be read")
+    return data.decode("utf-8", errors="replace")
+
+
+def prompt_with_diff(prompt: str, diff: str) -> str:
+    """Appends `diff` as one JSON string line, so no diff text starts a line of the prompt."""
+    return f"{prompt}\n\n{DIFF_SECTION_TITLE}\n{json.dumps(diff, ensure_ascii=True)}\n"
+
+
 def require_base_checkout(prompt: str) -> None:
     """Refuses a request whose trusted checkout line is not exactly `base`."""
     matches = TRUSTED_CHECKOUT_PATTERN.findall(prompt)
@@ -497,6 +550,8 @@ def refuse(error: InputFrameError) -> NoReturn:
     """
     if isinstance(error, HeadUnavailableError):
         refusal = REFUSAL_HEAD_UNAVAILABLE
+    elif isinstance(error, DiffTooLargeError):
+        refusal = REFUSAL_DIFF_TOO_LARGE
     elif isinstance(error, ProjectConfigError):
         refusal = REFUSAL_PROJECT_CONFIG
     elif isinstance(error, VersionUnsupportedError):
@@ -560,12 +615,13 @@ def main() -> NoReturn:
     try:
         checkout_sha = check_checkout(prompt, cwd)
         verify_agy_version(agy_binary, environment)
+        prompt_text = prompt_with_diff(prompt, read_change_diff(prompt, cwd))
     except InputFrameError as error:
         refuse(error)
 
     completed = subprocess.run(
         agy_arguments(agy_binary, profile_arguments, json_schema),
-        input=prompt.encode("utf-8"),
+        input=prompt_text.encode("utf-8"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=environment,

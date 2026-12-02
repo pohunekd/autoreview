@@ -183,8 +183,10 @@ async fn agy_reviewer_publishes_its_finding_and_the_fix_is_approved() {
                     .prompt
                     .contains("\"protocol\":\"autoreview-agy/v1\"")
                 && request.prompt.contains("- Trusted checkout: base")
+                && request.prompt.contains("- Trusted diff base SHA: ")
+                && !request.prompt.contains("git diff")
         }),
-        "every session is an agy request on a base checkout"
+        "every session is an agy request on a base checkout that names its diff base"
     );
     h.stop_engine().await;
 }

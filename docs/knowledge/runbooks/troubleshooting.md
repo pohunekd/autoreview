@@ -360,6 +360,10 @@ A Gemini reviewer (`agy-structured`) fails in one of these ways:
   older than 1.5.13, or its version cannot be read. The review stops without a
   fresh session. Update agy on the review host, then `autoreview retry` the
   pull request.
+- `review_diff_too_large`: the diff of the change is over 262144 bytes, which
+  is all the agy adapter puts into the request, because the reviewer has no
+  shell command to read more. The review stops without a fresh session. Review
+  the pull request with a Claude or Codex reviewer, or split the change.
 - `review_project_config_refused`: the checkout of the base branch holds agy
   project configuration that agy would load as code or tool servers
   (`.agents/hooks.json`, `.agents/mcp_config.json`, `.agents/plugins/`,
@@ -371,7 +375,7 @@ A Gemini reviewer (`agy-structured`) fails in one of these ways:
 - `review_result_invalid: agy adapter refused the run: agy-adapter: ...`: the
   adapter refused the checkout (`checkout_invalid`), for example a tree that is
   not clean after the run. An `agy` that is too old is not this case: it is
-  `review_adapter_outdated`, below, and it is not retried.
+  `review_adapter_outdated`, above, and it is not retried.
 
 ### Reviewer usage limit
 

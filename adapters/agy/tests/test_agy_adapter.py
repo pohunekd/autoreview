@@ -19,6 +19,7 @@ import time
 import tomllib
 import unittest
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 from pathlib import Path
 
 
@@ -290,6 +291,8 @@ class CheckoutTests(unittest.TestCase):
         self.git(self.root, "init", "--quiet", "--initial-branch=main", str(source))
         self.base_sha = self.commit(source, "base")
         self.git(source, "checkout", "--quiet", "-b", "feature")
+        (source / "change.txt").write_text("changed line\n", encoding="utf-8")
+        self.git(source, "add", "change.txt")
         self.head_sha = self.commit(source, "pull request")
         self.git(source, "checkout", "--quiet", "main")
         self.tip_sha = self.commit(source, "base moves on")
@@ -320,6 +323,7 @@ class CheckoutTests(unittest.TestCase):
         lines = (
             "Review the pull request.\n\nTrusted request context:\n"
             f"- Trusted head SHA: {self.head_sha}\n- Trusted base SHA: {self.base_sha}\n"
+            f"- Trusted diff base SHA: {self.base_sha}\n"
         )
         if checkout is not None:
             lines += f"- Trusted checkout: {checkout}\n"
@@ -430,8 +434,11 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(self.git(self.checkout, "status", "--porcelain"), "")
         self.assertEqual(self.git(self.checkout, "for-each-ref"), refs)
         # The prompt goes on stdin and the schema is canonical in the arguments.
+        diff = self.git(self.checkout, "diff", f"{self.base_sha}...{self.head_sha}") + "\n"
+        self.assertIn("+changed line", diff)
         self.assertEqual(
-            (self.root / "agy-stdin").read_text(encoding="utf-8"), self.prompt()
+            (self.root / "agy-stdin").read_text(encoding="utf-8"),
+            wrapper.prompt_with_diff(self.prompt(), diff),
         )
         arguments = (self.root / "agy-arguments").read_text(encoding="utf-8").splitlines()
         self.assertEqual(arguments[:4], PROFILE_ARGUMENTS)
@@ -450,6 +457,26 @@ class CheckoutTests(unittest.TestCase):
 
         self.assert_refused(result, "head_unavailable", "head is unavailable")
         self.assertEqual(stderr, "")
+        self.assertFalse(self.agy_ran())
+
+    def test_a_diff_over_the_limit_is_refused_not_cut(self) -> None:
+        with mock.patch.object(wrapper, "DIFF_MAXIMUM_BYTES", 10):
+            with self.assertRaises(wrapper.DiffTooLargeError):
+                wrapper.read_change_diff(self.prompt(), str(self.checkout))
+        self.assertIn("+changed line", wrapper.read_change_diff(self.prompt(), str(self.checkout)))
+
+    def test_a_request_without_a_diff_base_is_refused_before_agy_runs(self) -> None:
+        prompt = self.prompt().replace(f"- Trusted diff base SHA: {self.base_sha}\n", "")
+        result, _, _ = self.run_adapter(prompt)
+        self.assert_refused(result, "checkout_invalid", "diff base")
+        self.assertFalse(self.agy_ran())
+
+    def test_a_diff_base_missing_from_the_checkout_is_refused(self) -> None:
+        prompt = self.prompt().replace(
+            f"- Trusted diff base SHA: {self.base_sha}", f"- Trusted diff base SHA: {'1' * 40}"
+        )
+        result, _, _ = self.run_adapter(prompt)
+        self.assert_refused(result, "head_unavailable", "diff base is unavailable")
         self.assertFalse(self.agy_ran())
 
     def test_only_a_base_checkout_line_is_accepted(self) -> None:
