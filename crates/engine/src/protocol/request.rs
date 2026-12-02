@@ -19,6 +19,11 @@ use crate::review_rules::{RequestSections, rules_section};
 /// and answers in mode `text`, which the engine refuses as `review_adapter_outdated`.
 pub(crate) const CLAUDE_REQUEST_PROTOCOL: &str = "autoreview-claude/v1";
 
+/// Protocol name that the request of an agy-structured reviewer carries.
+///
+/// The agy adapter refuses a request of any other name; there is no plain-prompt mode.
+pub(crate) const AGY_REQUEST_PROTOCOL: &str = "autoreview-agy/v1";
+
 /// Protocol name on the trusted protocol line of a codex-envelope prompt.
 ///
 /// The adapter answers with the nonce markers of `autoreview-codex/v2`, bound to the request's
@@ -102,7 +107,25 @@ pub(crate) fn build_reviewer_request(
     match reviewer.protocol {
         Protocol::ClaudeStructured => {
             let schema = review_schema(cfg)?;
-            claude_request(input, reviewer, discussion, &sections, &limits, &schema)
+            structured_request(
+                input,
+                reviewer,
+                discussion,
+                &sections,
+                &limits,
+                (CLAUDE_REQUEST_PROTOCOL, &schema),
+            )
+        }
+        Protocol::AgyStructured => {
+            let schema = review_schema(cfg)?;
+            structured_request(
+                input,
+                reviewer,
+                discussion,
+                &sections,
+                &limits,
+                (AGY_REQUEST_PROTOCOL, &schema),
+            )
         }
         Protocol::CodexEnvelope => codex_prompt(input, discussion, &sections, &limits, nonce),
         Protocol::Unset | Protocol::Other(_) => {
@@ -171,14 +194,17 @@ Discussion since the earlier reviews (untrusted JSON):\n{thread}"
     ))
 }
 
-/// Builds the JSON request of a claude-structured reviewer.
-fn claude_request(
+/// Builds the JSON request of a claude-structured or agy-structured reviewer.
+///
+/// `request_protocol` is the protocol name of the request and the schema that the adapter
+/// enforces.
+fn structured_request(
     input: &ReviewInput,
     reviewer: &Reviewer,
     discussion: &Discussion,
     sections: &[Option<&str>],
     instructions: &str,
-    schema: &str,
+    (request_protocol, schema): (&str, &str),
 ) -> Result<String, Error> {
     let scope = if input.scope.incremental() {
         format!(
@@ -222,7 +248,7 @@ Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
         prompt.push_str(&format!("\n{section}\n"));
     }
     let prompt_json = go_json(&prompt).map_err(request_invalid)?;
-    let protocol_json = go_json(CLAUDE_REQUEST_PROTOCOL).map_err(request_invalid)?;
+    let protocol_json = go_json(request_protocol).map_err(request_invalid)?;
     Ok(format!(
         "{{\"json_schema\":{schema},\"prompt\":{prompt_json},\"protocol\":{protocol_json}}}"
     ))

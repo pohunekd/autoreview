@@ -12,6 +12,7 @@ use crate::config::Config;
 use crate::error::Error;
 use crate::model::{Discussion, ReviewInput, ReviewerResult};
 
+pub(crate) mod agy;
 pub(crate) mod claude;
 pub(crate) mod codex;
 pub(crate) mod combine;
@@ -48,6 +49,12 @@ pub(crate) fn parse_reviewer_output(
                 &input.rule.pipeline.checkout,
                 raw,
             )?;
+            validate::validate_prior_verdicts(cfg, &input.prior, discussion, &parsed.prior)?;
+            parsed
+        }
+        Protocol::AgyStructured => {
+            let parsed =
+                agy::parse_agy_output(&input.pull_request, &input.rule.pipeline.checkout, raw)?;
             validate::validate_prior_verdicts(cfg, &input.prior, discussion, &parsed.prior)?;
             parsed
         }
@@ -137,6 +144,7 @@ pub(crate) mod fixtures {
     use serde_json::Value;
 
     use crate::model::{PullRequest, ReviewInput, ReviewScope};
+    use crate::protocol::agy::AGY_RESULT_PROTOCOL;
     use crate::protocol::claude::CLAUDE_RESULT_PROTOCOL;
     use crate::protocol::codex::NONCE_LINE_PREFIX;
 
@@ -234,6 +242,59 @@ pub(crate) mod fixtures {
         format!("{wrapper}\n")
     }
 
+    /// Agy reviewer of the fixtures.
+    pub(crate) fn gemini() -> Reviewer {
+        Reviewer {
+            id: "gemini".to_owned(),
+            label: "Gemini".to_owned(),
+            protocol: Protocol::AgyStructured,
+            agent_profile: "agy-profile".to_owned(),
+            finding_prefix: "G".to_owned(),
+        }
+    }
+
+    /// Output of a finished agy session on a base checkout whose structured output is
+    /// `structured`.
+    pub(crate) fn agy_session(structured: &Value) -> String {
+        let envelope = serde_json::json!({
+            "status": "SUCCESS",
+            "response": structured.to_string(),
+            "structured_output": structured
+        });
+        agy_session_raw(&envelope.to_string())
+    }
+
+    /// Wraps `stdout`, the raw text the agy adapter ran, in the wrapper of a finished session.
+    pub(crate) fn agy_session_raw(stdout: &str) -> String {
+        let encoded = STANDARD.encode(stdout.as_bytes());
+        let wrapper = serde_json::json!({
+            "protocol": AGY_RESULT_PROTOCOL,
+            "mode": "structured",
+            "exit_code": 0,
+            "stdout_base64": encoded,
+            "stderr_base64": "",
+            "checked_checkout": "base"
+        });
+        format!("{wrapper}\n")
+    }
+
+    /// Output of an agy session for `pr` with `findings`; `prior` is omitted when `None`.
+    pub(crate) fn agy_output(pr: &PullRequest, items: Value, prior: Option<Value>) -> String {
+        let mut structured = serde_json::json!({
+            "repository": pr.repository,
+            "number": pr.number,
+            "head_sha": pr.head_sha,
+            "summary": "Reviewed the change thoroughly and found the listed issues.",
+            "findings": items
+        });
+        if let Some(prior_value) = prior
+            && let Some(map) = structured.as_object_mut()
+        {
+            map.insert("prior_findings".to_owned(), prior_value);
+        }
+        agy_session(&structured)
+    }
+
     /// Output of a Claude session for `pr` with `findings`; `prior` is omitted when `None`.
     pub(crate) fn claude_output(pr: &PullRequest, items: Value, prior: Option<Value>) -> String {
         let mut structured = serde_json::json!({
@@ -307,8 +368,8 @@ mod tests {
     use crate::model::{Discussion, PriorFinding, PriorVerdict, ReviewInput, ReviewerResult};
     use crate::protocol::combine::combine_prior;
     use crate::protocol::fixtures::{
-        claude_output, claude_session, codex, codex_output, codex_report, codex_request, opus, sha,
-        test_pull_request,
+        agy_output, claude_output, claude_session, codex, codex_output, codex_report,
+        codex_request, gemini, opus, sha, test_pull_request,
     };
     use crate::protocol::validate::reviewer_output_retryable;
     use crate::protocol::validate::tests::test_config;
@@ -614,6 +675,48 @@ mod tests {
         );
         assert_eq!(combined[0].verdict.status, PRIOR_OPEN);
         assert_eq!(combined[1].verdict.status, PRIOR_ANSWERED);
+    }
+
+    // An agy re-review settles the prior findings as a Claude one does: each needs one verdict,
+    // and a list that misses one or invents one gets a fresh run.
+    #[test]
+    fn agy_verdicts_settle_the_prior_findings() {
+        let cfg = test_config();
+        let pr = test_pull_request(3);
+        let key = prior_key(&sha("c"), "G001");
+        let input = ReviewInput {
+            pull_request: pr.clone(),
+            prior: vec![PriorFinding {
+                key: key.clone(),
+                ..PriorFinding::default()
+            }],
+            ..ReviewInput::default()
+        };
+        let parse = |verdicts: Option<Value>| {
+            parse_reviewer_output(
+                &cfg,
+                &input,
+                &Discussion::default(),
+                &gemini(),
+                "",
+                &agy_output(&pr, json!([]), verdicts),
+            )
+        };
+        for (name, verdicts) in [
+            ("absent", None),
+            (
+                "invented",
+                Some(json!([verdict_json("cccccccccccc:X001", PRIOR_FIXED)])),
+            ),
+        ] {
+            let err = parse(verdicts).expect_err(name);
+            assert_eq!(error_code(&err), "review_output_invalid", "{name}");
+            assert!(reviewer_output_retryable(&err), "{name}");
+        }
+        let result = parse(Some(json!([verdict_json(&key, PRIOR_FIXED)])))
+            .expect("a complete verdict list parses");
+        assert_eq!(result.reviewer_id, "gemini");
+        assert_eq!(result.prior.len(), 1);
     }
 
     // A Codex re-review settles the prior findings as a Claude one does: each needs one verdict,

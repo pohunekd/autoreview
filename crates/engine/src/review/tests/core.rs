@@ -144,6 +144,51 @@ async fn reviewer_output_over_the_limits_gets_a_fresh_run() {
     h.stop_engine().await;
 }
 
+/// An agy reviewer on a base checkout requests changes for a finding under its `G` prefix, and
+/// the incremental review of the fix settles the finding and approves.
+#[tokio::test]
+async fn agy_reviewer_publishes_its_finding_and_the_fix_is_approved() {
+    let mut h = start_harness(|_| {}).await;
+    h.fake.lock().commentable = [("src/a.go".to_owned(), vec![3])].into();
+    h.set_output(reviewer_output(vec![json!({
+        "severity": "high", "confidence": "high", "blocking": true, "path": "src/a.go",
+        "line": 3, "title": "Unchecked error", "body": "The error is dropped.",
+    })]));
+    let pr = integration_pull_request("agy/widget", &sha("a"));
+    h.fake.open(pr.clone(), h.rule(&pr.repository));
+    h.poll_until("the review of the finding", || h.publications() == 1)
+        .await;
+    h.set_output(reviewer_output(Vec::new()));
+    let mut fixed = pr.clone();
+    fixed.head_sha = sha("c");
+    h.fake.open(fixed, h.rule(&pr.repository));
+    h.poll_until("the approval of the fix", || h.publications() == 2)
+        .await;
+    let (published, _, started, _) = h.fake.snapshot();
+    assert_eq!(
+        published[0].decision,
+        Decision::RequestChanges,
+        "published = {published:?}"
+    );
+    let comments = format!("{:?}", published[0].comments);
+    assert!(
+        comments.contains("G001") && comments.contains("Unchecked error"),
+        "comments = {comments}"
+    );
+    assert_eq!(published[1].decision, Decision::Approve);
+    assert!(
+        started.iter().all(|request| {
+            request.reviewer.id == "gemini"
+                && request
+                    .prompt
+                    .contains("\"protocol\":\"autoreview-agy/v1\"")
+                && request.prompt.contains("- Trusted checkout: base")
+        }),
+        "every session is an agy request on a base checkout"
+    );
+    h.stop_engine().await;
+}
+
 /// Adds `isolated-host` and pins `public/widget` and `public/gadget` to `example-host`; their
 /// untrusted authors go to `isolated-host` and to `absent-host`, which is not configured.
 fn untrusted_routes(config: &mut Config) {

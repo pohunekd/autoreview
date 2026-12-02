@@ -22,11 +22,12 @@ const CATEGORY_LOG_CHARACTERS: i64 = 80;
 pub(crate) const CONFIDENCE_LEVELS: [&str; 3] = ["high", "medium", "low"];
 
 /// Codes of the output failures that a fresh reviewer run may fix.
-const RETRYABLE_CODES: [&str; 5] = [
+const RETRYABLE_CODES: [&str; 6] = [
     "review_output_incomplete",
     "review_output_invalid",
     "review_wrapper_invalid",
     "review_result_invalid",
+    "agy_result_invalid",
     "review_nonce_mismatch",
 ];
 
@@ -280,6 +281,14 @@ pub(crate) fn review_head_unavailable() -> Error {
 /// of the same head is refused the same way. It is permanent.
 pub(crate) fn review_head_skills_refused() -> Error {
     Error::workflow("review_head_skills_refused", true, None)
+}
+
+/// The error of a run that the adapter refused because the review checkout holds project
+/// configuration that agy would load.
+///
+/// The checkout is the trusted base, so a fresh run is refused the same way. It is permanent.
+pub(crate) fn review_project_config_refused() -> Error {
+    Error::workflow("review_project_config_refused", true, None)
 }
 
 /// The error of a result from an adapter older than the one the engine ships.

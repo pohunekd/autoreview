@@ -213,7 +213,7 @@ pub(crate) fn list_arguments(session: &SessionIdentity) -> Vec<String> {
 /// marker name. An exit line that the transcript quotes before the end does not count.
 pub(crate) fn output_complete(protocol: &Protocol, output: &[u8]) -> bool {
     match protocol {
-        Protocol::ClaudeStructured => {
+        Protocol::ClaudeStructured | Protocol::AgyStructured => {
             let text = String::from_utf8_lossy(output);
             serde_json::from_str::<IgnoredAny>(text.trim()).is_ok() || output.ends_with(b"\n")
         }

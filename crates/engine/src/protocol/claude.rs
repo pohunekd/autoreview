@@ -177,6 +177,21 @@ pub(crate) fn parse_claude_output(
     raw: &str,
 ) -> Result<ReviewerResult, Error> {
     let artifact: ClaudeArtifact = decode_structured(raw, checkout)?;
+    result_from_artifact(pr, artifact)
+}
+
+/// Maps the structured artifact of a reviewer run on `pr` into a reviewer result.
+///
+/// The Claude and agy protocols share the artifact, so both read it through this function.
+///
+/// # Errors
+///
+/// Returns `review_output_invalid` with a reason for an artifact that names another pull
+/// request or head, has no findings list or has a finding the engine refuses.
+pub(crate) fn result_from_artifact(
+    pr: &PullRequest,
+    artifact: ClaudeArtifact,
+) -> Result<ReviewerResult, Error> {
     if artifact.repository != pr.repository || artifact.number != pr.number {
         return Err(reviewer_output_invalid(
             "the output names another pull request".to_owned(),
