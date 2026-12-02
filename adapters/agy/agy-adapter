@@ -72,6 +72,10 @@ PROJECT_CONFIG_ENTRIES = {
     ),
     ".gemini": frozenset({"settings.json", "hooks.json", "mcp_config.json"}),
 }
+FOLDED_PROJECT_CONFIG_ENTRIES = {
+    folder.casefold(): frozenset(name.casefold() for name in names)
+    for folder, names in PROJECT_CONFIG_ENTRIES.items()
+}
 GIT_DIRECTORY = ".git"
 # Profile arguments the adapter accepts: each option exactly once, with one value.
 MODEL_OPTION = "--model"
@@ -412,20 +416,28 @@ def verify_no_project_config(root: str) -> None:
 
     The walk reads the disk, not git's index, and follows no link, so an untracked or ignored
     entry is found too. The entry counts whatever its type: a link or an empty folder named
-    like one is refused as well.
+    like one is refused as well. A link named like a folder of `PROJECT_CONFIG_ENTRIES` is
+    refused because the walk does not enter it, and names are compared without case because
+    a case-insensitive filesystem opens `.Agents/Hooks.json` as `.agents/hooks.json`.
     """
 
     def unreadable(error: OSError) -> NoReturn:
         raise InputFrameError("review checkout cannot be scanned") from error
 
+    refused = ProjectConfigError("review checkout holds agy project configuration that is refused")
     for directory, names, files in os.walk(root, onerror=unreadable, followlinks=False):
         if GIT_DIRECTORY in names:
             names.remove(GIT_DIRECTORY)
-        entries = PROJECT_CONFIG_ENTRIES.get(os.path.basename(directory))
-        if entries is not None and entries.intersection((*names, *files)):
-            raise ProjectConfigError(
-                "review checkout holds agy project configuration that is refused"
-            )
+        for name in (*names, *files):
+            if name.casefold() in FOLDED_PROJECT_CONFIG_ENTRIES and os.path.islink(
+                os.path.join(directory, name)
+            ):
+                raise refused
+        entries = FOLDED_PROJECT_CONFIG_ENTRIES.get(os.path.basename(directory).casefold())
+        if entries is not None and entries.intersection(
+            name.casefold() for name in (*names, *files)
+        ):
+            raise refused
 
 
 def verify_agy_version(agy_binary: str, environment: dict[str, str]) -> None:

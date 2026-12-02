@@ -242,6 +242,20 @@ class ProjectConfigTests(unittest.TestCase):
         with self.assertRaises(wrapper.ProjectConfigError):
             self.scan(links={".agents/hooks.json": "/nonexistent"})
 
+    def test_refuses_a_linked_folder_named_like_an_entry_folder(self) -> None:
+        # The walk does not enter a linked folder, so the link itself is refused.
+        for name in (".agents", ".gemini"):
+            for prefix in ("", "packages/service/"):
+                with self.subTest(name=name, prefix=prefix):
+                    with self.assertRaises(wrapper.ProjectConfigError):
+                        self.scan("tools/cfg/hooks.json", links={prefix + name: "tools/cfg"})
+
+    def test_refuses_names_that_differ_only_in_case(self) -> None:
+        for entry in (".Agents/Hooks.json", ".GEMINI/Settings.json", ".agents/PLUGINS/"):
+            with self.subTest(entry=entry):
+                with self.assertRaises(wrapper.ProjectConfigError):
+                    self.scan(entry)
+
     def test_accepts_rule_files_skill_folders_and_unrelated_names(self) -> None:
         self.scan(
             "AGENTS.md",
