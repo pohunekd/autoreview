@@ -2,7 +2,7 @@
 type: Concept
 id: concept/reviewers-and-adapters
 title: Reviewers and adapters
-description: What a reviewer is, the two protocols (claude-structured and codex-envelope), what an adapter enforces, the Claude and Codex adapters, the pohunek agent profiles they run and how `autoreview profiles install` writes both, finding prefixes, mixing models, and how a new agent would be added.
+description: What a reviewer is, the three protocols (claude-structured, codex-envelope and agy-structured), what an adapter enforces, the Claude, agy and Codex adapters, the pohunek agent profiles they run and how `autoreview profiles install` writes them, finding prefixes, mixing models, and how a new agent would be added.
 source_kind: manual
 intents: [setup, help]
 ---
@@ -27,10 +27,19 @@ reviewer declares exactly one protocol.
 |---|---|---|---|
 | `claude-structured` | A Claude Code run with a JSON schema that the runtime enforces | The schema-enforced structured output of the run | Reviewers and the verifier |
 | `codex-envelope` | A Codex run that prints a result envelope | A base64 result frame followed by a line that reports exit status 0 | Reviewers only |
+| `agy-structured` | An Antigravity CLI (`agy`) run, for Gemini models, with a JSON schema | The `structured_output` of agy's JSON output envelope, which the engine validates itself | Reviewers only, on a `checkout: base` pipeline |
 
-Both protocols return a summary, findings, the tests the reviewer ran, the
-blocking flag of each finding and one verdict per prior finding (see
-[the Codex adapter](#the-codex-adapter) for the Codex report).
+All three protocols return a summary, findings, the blocking flag of each
+finding and one verdict per prior finding (see
+[the Codex adapter](#the-codex-adapter) for the Codex report, which also lists
+the tests the reviewer ran). An `agy-structured` result has the artifact of
+`claude-structured`, so a finding carries the same fields and the optional
+`category` below.
+
+With `agy-structured` the engine does not rely on agy to enforce the schema.
+It decodes `structured_output` strictly, as it does for Claude, and checks the
+head SHA, the findings, the verdicts and the `limits` bounds itself (see
+[the agy adapter](#the-agy-adapter)).
 
 With `claude-structured` the runtime itself refuses output that does not match
 the schema, and the engine also checks the output against the request. The
@@ -44,7 +53,7 @@ is refused with `review_adapter_outdated`, without a fresh session. So is a
 result line in mode `text`, with or without a refusal: its adapter ran the
 request as a plain prompt (see [wire names](#wire-names)).
 
-A finding of a `claude-structured` or `codex-envelope` result may carry an
+A finding of a `claude-structured`, `agy-structured` or `codex-envelope` result may carry an
 optional `category`: a slug of lowercase letters and digits joined by single
 hyphens, 1 to 40 characters, such as `missing-test`. A result without it stays
 valid. A string that is not such a slug does not refuse the review: the finding
@@ -63,8 +72,9 @@ reviewed head SHA. A report without `prior_findings`, or with a finding without
 
 ### Wire names
 
-Between the engine and an adapter the protocols are named `autoreview-claude/v1`
-and `autoreview-codex/v3`. The Claude adapter answers in the name of the request
+Between the engine and an adapter the protocols are named `autoreview-claude/v1`,
+`autoreview-agy/v1` and `autoreview-codex/v3`. The agy adapter accepts and
+answers only `autoreview-agy/v1`. The Claude adapter answers in the name of the request
 it got; the Codex adapter answers a `v3` request in the `autoreview-codex/v2`
 markers, which carry the nonce of the request. Claude and Codex profiles must
 be installed from this release before the engine is updated (see below); a
@@ -83,6 +93,10 @@ rollback of the engine to a release that sends these names needs no reinstall.
   line under that name: it stops such a review with `review_adapter_outdated`,
   without a fresh session; run `autoreview profiles install` for the profile
   (#392, #393).
+- `autoreview-agy/v1` is the `protocol` field of the request and of the result
+  line of an `agy-structured` reviewer. The adapter has no plain-prompt mode: a
+  prompt that is not a JSON envelope with exactly the fields `protocol`,
+  `prompt` and `json_schema` under that name is refused with status 64.
 - `autoreview-codex/v3` is named in the trusted line
   `- Trusted protocol: autoreview-codex/v3` of the request, followed by the line
   `- Trusted nonce: <nonce>`: 16 bytes from the engine host's random source in
@@ -151,8 +165,9 @@ rejected, and each finding and summary is bounded by the `limits` keys.
 A pohunek **agent profile** is the named way a session starts an agent on a
 host. autoreview does not replace the agent runtime. It creates one profile for
 each reviewer, on top of the official pohunek runtime package for the agent:
-Claude Code for `claude-structured`, Codex for `codex-envelope`. The runtime
-package must already be installed on the review host.
+Claude Code for `claude-structured`, the Antigravity CLI (`pohunek.runtime.agy`)
+for `agy-structured`, Codex for `codex-envelope`. The runtime package must
+already be installed on the review host.
 
 `autoreview validate` prints the profiles the policy needs.
 [`autoreview profiles install`](../../cli.md#autoreview-profiles-install) writes
@@ -333,6 +348,122 @@ without the variables listed above.
 The tests of the adapter are in `adapters/claude/tests` and run with
 `scripts/gates adapters`. They use fake executables only. The protocol names
 are in [wire names](#wire-names).
+
+### The agy adapter
+
+The adapter for `agy-structured` lives in `adapters/agy/` and uses only the
+Python standard library (Python 3.11 or newer). It starts the Antigravity CLI
+(`agy`) once in print mode and returns Gemini output in the same artifact as
+the Claude adapter. It has the same two parts as the Claude adapter:
+`agy-adapter`, the program a profile starts, and `render_profile.py`, which
+writes a profile from a base `agy` profile.
+
+**The run.** The adapter reads one request, a JSON envelope under
+`autoreview-agy/v1`, and starts `agy` with the profile's `--model` and
+`--effort`, then `--mode plan --sandbox --settings <permission rules>
+--disable-slash-commands --print --output-format json --json-schema <schema>`.
+The prompt goes on stdin. The profile may carry only one `--model` and one
+`--effort`: the adapter refuses every other argument, among them `--mode`,
+`--dangerously-skip-permissions`, `--add-dir`, `--settings`, `--json-schema`,
+`--remote-agent`, `--resume` and `--continue`, before it reads the request.
+`--print-timeout` is not used; `session.timeout_seconds` bounds the run. The
+model name may hold spaces and parentheses, as `agy models` lists it
+(`[A-Za-z0-9][A-Za-z0-9 ._()-]*`, at most 100 characters), and `--effort` is one
+of `low`, `medium`, `high`, `xhigh`, `max`. The adapter refuses an `agy` older
+than 1.5.13, the oldest release that applies `--mode` in print mode and that the
+runtime package supports, with the refusal `version_unsupported` (a fresh
+session, as for `checkout_invalid`).
+
+**Read-only.** agy documents its own enforcement in print mode only in part, so
+the run is held by several layers and fails closed:
+
+1. `--mode plan`, which the adapter always passes.
+2. `--sandbox`, which limits the network and the writes of shell commands. It is
+   a no-op on a host without an operating-system sandbox, and it covers shell
+   commands, not necessarily the file-edit tools.
+3. `--settings` with permission rules: `write_file(*)` and `edit_file(*)` are
+   denied, and only read-only `git` commands are allowed. In print mode a tool
+   call that needs approval is soft-denied: the run continues, exits 0 and
+   writes a notice to stderr.
+4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
+   entry and passes none.
+5. A checkout that holds project configuration that agy loads as code or tool
+   servers is refused, before the run and again after it, with the refusal
+   `project_config`. The adapter walks the worktree on disk, without git's index
+   and without following links, and refuses an entry named `hooks.json`,
+   `mcp_config.json`, `plugins`, `plugins.json`, `skills.json` or `agents` in a
+   folder `.agents`, or `settings.json`, `hooks.json` or `mcp_config.json` in a
+   folder `.gemini`, at any depth. Rule files (`AGENTS.md`, `GEMINI.md`,
+   `.agents/rules/`) and skill folders (`.agents/skills/`) are text instructions
+   and are not refused.
+6. Only `checkout: base`. The policy refuses an `agy-structured` pipeline with
+   `checkout: head`, and the adapter refuses a request whose
+   `- Trusted checkout:` line is not `base`, because agy reads `AGENTS.md` and
+   `GEMINI.md` from its working directory, and only the trusted base may supply
+   them.
+7. The checkout checks of the Claude adapter, before and after the run: both
+   trusted commits present, `HEAD` neither the head nor a commit that contains
+   it, the trusted base `HEAD` or an ancestor of it, a clean tree and the same
+   `HEAD` after the run. The clean check also counts ignored files, so a write
+   to an ignored file fails the run. A refused checkout prints one result line
+   with exit code 64, the reason in `stderr_base64` and the field `refusal`
+   (`head_unavailable`, `checkout_invalid`, `project_config` or
+   `version_unsupported`), and no agy output.
+8. The environment rules below.
+
+The residual risk is a write outside the worktree by a file-edit tool that both
+plan mode and the deny rules miss: the checks above do not see it afterwards
+(see the [threat model](../safety/threat-model.md)). Run the reviewer on a host
+and account that hold nothing else.
+
+**The result.** The result line is the one of the Claude adapter, under
+`autoreview-agy/v1`, with `mode` `structured`, the exit code, the base64 stdout
+and stderr of agy and `checked_checkout`. The stdout of a successful run is one
+JSON envelope. The engine reads it strictly: `status` must be `SUCCESS`,
+`structured_output` must be the review artifact, and `response`, when it parses
+as JSON, must equal `structured_output`. Fields it does not know (`usage`,
+`duration_seconds`) are ignored. The artifact has the repository, the pull
+request number, the head SHA, the summary, the findings with their `blocking`
+flag and `category`, and one verdict per prior finding in `prior_findings`, as a
+Claude artifact has; the engine runs the same verdict check and the same
+`limits` checks on it. A stderr that is not empty is allowed for an exit code of
+0, because soft-denied tool calls write notices there.
+
+The engine maps what it refuses to these codes:
+
+- An envelope that is not a finished structured run, a `response` that
+  disagrees with `structured_output`, or a repeated or case-variant key is
+  `agy_result_invalid`, which gets a fresh session.
+- An exit code other than 0 is `review_wrapper_invalid` with the end of the
+  stderr in the log. The engine reads no usage limit from agy output.
+- The refusal `head_unavailable` is `review_head_unavailable` and the refusal
+  `project_config` is `review_project_config_refused`; neither gets a fresh
+  session. Any other refusal is `review_result_invalid`.
+- A result line whose `checked_checkout` is not the pipeline's checkout is
+  `review_adapter_outdated`.
+
+**Environment.** The run gets the session environment without the pohunek
+session identity variables, the GitHub token variables, `MATRIX_ACCESS_TOKEN`
+and every `AUTOREVIEW_` variable; the variables of the runtime package, such as
+the one that turns off the auto-update, reach it. The agy credential lives in
+the home of the daemon user (`~/.gemini/`), so the account that signs in there
+is the account that runs the reviews. The output is bounded by the input limit
+of the adapter, by `session.output_max_bytes` and by `limits.result_max_bytes`.
+
+**The verifier.** `agy-structured` cannot be the verifier: the verifier stays
+`claude-structured`. A pipeline of `agy-structured` reviewers may name a Claude
+verifier.
+
+Profile and settings follow the [Claude adapter](#the-claude-adapter): the
+executable path is read from the file `<wrapper>.agy-binary` next to the
+resolved wrapper, which a bare `--version` call also uses; the base profile must
+use `base = "agy"`; `render_profile.py` copies only `OTEL_*` keys from its
+`[env]`, names every other key on stderr and refuses any source argument other
+than `--model` and `--effort`. The profile turns off resuming and writes the
+empty detection manifest, because the adapter renders no prompt box, so
+`pohunek doctor` lists it with `profile_without_screen_readiness` as it does a
+Claude profile. The tests of the adapter are in `adapters/agy/tests` and use fake
+executables only.
 
 ### The Codex adapter
 
@@ -563,11 +694,15 @@ Constraints on the mix:
   member.
 - The verifier must use `claude-structured`. Only that protocol carries the
   verdict schema that the verifier needs.
-- A reviewer with `codex-envelope` cannot act as the verifier.
+- A reviewer with `codex-envelope` or `agy-structured` cannot act as the
+  verifier.
+- A pipeline of `agy-structured` reviewers must use `checkout: base`; the policy
+  refuses `checkout: head` for it with `agy-structured reviewers need checkout:
+  base`.
 
 ## Why one pipeline uses one protocol
 
-The engine combines the results of both protocols the same way: the decision,
+The engine combines the results of all protocols the same way: the decision,
 the blocking flag, the settling of prior findings, the scope of an incremental
 review and the notes hand-off do not depend on the protocol. Two differences
 remain:
@@ -578,13 +713,14 @@ remain:
   `all reviewers must use the same protocol`. Split the pipeline instead.
 - **The verifier is `claude-structured`.** Only that protocol enforces the verdict
   schema the verifier needs (see [policy: verifier](../../policy.md#verifier)).
-  A `codex-envelope` reviewer cannot be the verifier.
+  A `codex-envelope` or `agy-structured` reviewer cannot be the verifier.
 
 ## Adding another agent later
 
-autoreview ships exactly two protocols, and the policy
-validator accepts only those two names. A new agent would need a new protocol,
-and the design below is the outline that such a protocol would have to meet.
+autoreview ships exactly three protocols, and the policy
+validator accepts only those three names. A new agent would need a new protocol,
+and the design below is the outline that such a protocol would have to meet; the
+[agy adapter](#the-agy-adapter) is the most recent one built to it.
 
 1. **A run contract.** One non-interactive, read-only run per session, started
    through the agent's official pohunek runtime package, with a timeout.
@@ -599,7 +735,7 @@ and the design below is the outline that such a protocol would have to meet.
 4. **Verdicts, when the protocol supports them.** One verdict per prior finding.
    A protocol without verdicts can run only in a pipeline that has no prior
    findings to settle, or it must add the verdicts first.
-5. **A blocking flag.** The result carries it, as both protocols do.
+5. **A blocking flag.** The result carries it, as every protocol does.
 6. **Environment rules.** No GitHub token, no pohunek identity variables, and
    bounded output.
 7. **A profile installer.** Support for the new runtime in

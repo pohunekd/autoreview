@@ -249,6 +249,7 @@ Startup checks these, naming the key on error.
 | `trusted: any` takes no `untrusted` section | Adding one to an open repository | Remove it, or list trusted logins |
 | An unreachable rule is an error | A specific rule below its wildcard | Move the specific rule above |
 | One reviewer protocol per pipeline; the verifier needs `claude-structured` | Mixing `codex` and `opus`, or a verifier on Codex | Split the pipeline (recipe c) |
+| A pipeline of `agy-structured` (Gemini) reviewers needs `checkout: base` | `checkout: head` on a pipeline of Gemini reviewers | Use `checkout: base`; a Claude verifier may check an agy pipeline |
 | Own pull requests always get a comment | Testing approval with a bot-authored pull request | Test with another author |
 
 Policy edits apply to the next review; test on a live pull request as in
