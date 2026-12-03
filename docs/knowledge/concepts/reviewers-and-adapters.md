@@ -454,9 +454,9 @@ rewritten, for example by a force push), or the base branch was merged into the
 pull request since then (the merge base of the base and the head moved), or the incremental diff
 is over the limit, the adapter shows the whole change from the base instead and
 leads the diff with an adapter note. Only a whole change over the limit is
-refused. A base that is not in the checkout is refused with `head_unavailable`,
-because no diff can be made without it, and a checkout whose `HEAD` is not the
-base or a descendant of it is `checkout_invalid`. The empty folders that agy
+refused. A base that is not in the checkout is refused with `checkout_invalid`,
+which the engine retries, and so is a checkout whose `HEAD` is not the base or a
+descendant of it. A head that is not in the checkout is `head_unavailable`. The empty folders that agy
 leaves are not trusted either: a `.agents/agents` folder that appears during the
 run is `checkout_invalid` (the run left it, a retry is fine), while one that the
 repository carries before the run is `project_config`.

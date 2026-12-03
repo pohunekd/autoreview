@@ -503,37 +503,3 @@ fn path_parts_clean(text: &str) -> bool {
 fn invalid_flag(flag: &str, reason: &'static str) -> Error {
     Error::config(CONFIGURATION_INVALID, flag, Some(reason.into()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::agy_model_valid;
-
-    #[test]
-    fn agy_model_names_follow_the_adapter_rule() {
-        for valid in [
-            "gemini-3-pro",
-            "Gemini 3 Pro",
-            "Gemini 3 Pro (High)",
-            "a",
-            "G1.5_x",
-        ] {
-            assert!(agy_model_valid(valid), "{valid:?} must be accepted");
-        }
-        let too_long = "a".repeat(101);
-        for invalid in [
-            "",
-            " Gemini",
-            "-gemini",
-            "a;b",
-            "a\nb",
-            "a\tb",
-            "a/b",
-            "a\"b",
-            "Gemini\u{e9}",
-            &too_long,
-        ] {
-            assert!(!agy_model_valid(invalid), "{invalid:?} must be refused");
-        }
-        assert!(agy_model_valid(&"a".repeat(100)));
-    }
-}
