@@ -84,8 +84,8 @@ pub(crate) fn parse_agy_output(
 ///
 /// A refusal of the adapter is `review_head_unavailable` for a missing head,
 /// `review_project_config_refused` for project configuration in the checkout,
-/// `review_adapter_outdated` for an unsupported agy version, and `review_result_invalid`
-/// otherwise. A wrapper whose `checked_checkout` is not the name of
+/// `review_adapter_outdated` for an unsupported agy version, `review_diff_too_large` for a
+/// diff over the adapter's limit, and `review_result_invalid` otherwise. A wrapper whose `checked_checkout` is not the name of
 /// `checkout` is `review_adapter_outdated`. A `review_wrapper_invalid` of a run whose exit code
 /// is not 0 carries the end of its stderr; a non-empty stderr of a run with exit code 0 is
 /// allowed, because agy writes the notice of a soft-denied tool call there.
@@ -159,8 +159,9 @@ where
 
 /// The error of a wrapper with a refusal, which never carries a review.
 ///
-/// Only the adapter's exact refusals of a missing head, of project configuration and of an
-/// unsupported agy version stop the review; any other refusal is a run that a fresh session may repeat. Its cause is the end of
+/// Only the adapter's exact refusals of a missing head, of project configuration, of an
+/// unsupported agy version and of a diff over the limit (`diff_too_large`) stop the review; any
+/// other refusal is a run that a fresh session may repeat. Its cause is the end of
 /// the decoded stderr, where the adapter writes its message. The stderr is untrusted, so it is
 /// bounded and neutralized, and it only goes into the log line of the refused output.
 fn adapter_refusal(wrapper: &ClaudeWrapper) -> Error {
@@ -391,8 +392,9 @@ mod tests {
         }
     }
 
-    // The adapter's refusals: a missing head and project configuration stop the review, since a
-    // fresh run of the same checkout is refused the same way; any other refusal carries the
+    // The adapter's refusals: a missing head, project configuration, an unsupported version and
+    // a diff over the limit (`diff_too_large` is `review_diff_too_large`) stop the review, since
+    // a fresh run of the same checkout is refused the same way; any other refusal carries the
     // adapter's message as a retried `review_result_invalid`.
     #[test]
     fn adapter_refusals_map_to_their_codes() {

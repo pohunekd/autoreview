@@ -64,7 +64,7 @@ REFUSAL_HEAD_UNAVAILABLE = "head_unavailable"
 REFUSAL_CHECKOUT_INVALID = "checkout_invalid"
 REFUSAL_PROJECT_CONFIG = "project_config"
 REFUSAL_VERSION_UNSUPPORTED = "version_unsupported"
-# The oldest agy that applies --mode in print mode and that the runtime package supports.
+# The oldest agy that the runtime package supports.
 MINIMUM_VERSION = (1, 5, 13)
 VERSION_PATTERN = re.compile(rb"^(\d+)\.(\d+)\.(\d+)\s*$")
 VERSION_PROBE_TIMEOUT_SECONDS = 30
@@ -95,13 +95,22 @@ MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]*$")
 MODEL_NAME_MAXIMUM_CHARACTERS = 100
 EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
 # Permission rules of the run, as the `permissions` key of agy's settings.json: nothing is
-# allowed, and file reads, file edits and shell commands are denied outright. A `read_file(*)`
-# rule names no path bound and could read the daemon user's credentials; the change reaches the
-# model in the prompt, so the run needs no tool.
+# allowed, and every action of agy's permission engine is denied outright (file reads and
+# writes, URLs, shell commands, MCP tools). A `read_file(*)` rule names no path bound and could
+# read the daemon user's credentials; the change reaches the model in the prompt, so the run
+# needs no tool. The web search tool is not an action of the engine and cannot be denied.
 SESSION_SETTINGS = {
     "permissions": {
         "allow": [],
-        "deny": ["read_file(*)", "write_file(*)", "edit_file(*)", "command(*)"],
+        "deny": [
+            "command(*)",
+            "download_url(*)",
+            "execute_url(*)",
+            "mcp(*)",
+            "read_file(*)",
+            "read_url(*)",
+            "write_file(*)",
+        ],
     }
 }
 
@@ -482,7 +491,7 @@ def verify_base_checkout(prompt: str, cwd: str | None = None) -> str:
     verify_checkout_clean(cwd)
     if not commit_available(base_sha, cwd):
         raise InputFrameError("trusted pull request base is unavailable in the review checkout")
-    # The head is fetched at session start; agy reads it through git and must not fetch.
+    # Pohunek fetches the head at session start; the adapter diffs it and nothing fetches during the run.
     if not commit_available(expected_head_sha, cwd):
         raise HeadUnavailableError(
             "trusted pull request head is unavailable in the review checkout"
@@ -549,23 +558,49 @@ def verify_agy_version(agy_binary: str, environment: dict[str, str]) -> None:
 def agy_arguments(
     agy_binary: str, profile_arguments: list[str], json_schema: str
 ) -> list[str]:
-    # --mode plan and --sandbox keep the run read-only, --settings adds the permission rules,
-    # and --disable-slash-commands stops skill expansion from the checkout.
+    # --sandbox restricts shell commands, --settings adds the permission rules and
+    # --disable-slash-commands stops skill expansion from the checkout. `--print` takes its
+    # prompt from its argument and never from stdin, so the prompt goes on stdin as one
+    # stream-json user event; `--mode plan` has no effect with --disable-slash-commands.
     return [
         agy_binary,
         *profile_arguments,
-        "--mode",
-        "plan",
         "--sandbox",
         "--settings",
         json.dumps(SESSION_SETTINGS, separators=(",", ":"), sort_keys=True),
         "--disable-slash-commands",
-        "--print",
+        "--input-format",
+        "stream-json",
         "--output-format",
-        "json",
+        "stream-json",
         "--json-schema",
         json_schema,
     ]
+
+
+def stream_input(prompt: str) -> bytes:
+    """Returns the stdin of the run: one user event of the stream-json input format."""
+    event = {"event": "user", "message": {"content": prompt}}
+    return json.dumps(event, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+
+
+def final_envelope(stream: bytes) -> bytes:
+    """Returns the result event of a stream-json run as the envelope `--output-format json` prints.
+
+    The run has one turn, so exactly one `result` event is expected. Any other stream is
+    returned as it is and the engine refuses it as not being an envelope.
+    """
+    results = []
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "result":
+            results.append(event.get("result"))
+    if len(results) != 1 or not isinstance(results[0], dict):
+        return stream
+    return json.dumps(results[0], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def exec_version_probe() -> NoReturn:
@@ -666,7 +701,7 @@ def main() -> NoReturn:
 
     completed = subprocess.run(
         agy_arguments(agy_binary, profile_arguments, json_schema),
-        input=prompt_text.encode("utf-8"),
+        input=stream_input(prompt_text),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         env=environment,
@@ -683,7 +718,9 @@ def main() -> NoReturn:
     except InputFrameError as error:
         refuse(error)
     sys.stdout.buffer.write(
-        result_envelope(completed.returncode, completed.stdout, completed.stderr, CHECKOUT_BASE)
+        result_envelope(
+            completed.returncode, final_envelope(completed.stdout), completed.stderr, CHECKOUT_BASE
+        )
     )
     sys.stdout.buffer.flush()
     hold_output()

@@ -360,39 +360,51 @@ writes a profile from a base `agy` profile.
 
 **The run.** The adapter reads one request, a JSON envelope under
 `autoreview-agy/v1`, and starts `agy` with the profile's `--model` and
-`--effort`, then `--mode plan --sandbox --settings <permission rules>
---disable-slash-commands --print --output-format json --json-schema <schema>`.
-The prompt goes on stdin. The profile may carry only one `--model` and one
+`--effort`, then `--sandbox --settings <permission rules>
+--disable-slash-commands --input-format stream-json --output-format stream-json
+--json-schema <schema>`. `--print` takes its prompt only from its argument, never
+from stdin, so the prompt goes on stdin as one stream-json `user` event; the
+adapter closes stdin, reads the single `result` event of the stream and reports
+it as the envelope that `--output-format json` prints. `--mode plan` is not
+passed: agy ignores it while `--disable-slash-commands` is set and warns about
+it. The profile may carry only one `--model` and one
 `--effort`: the adapter refuses every other argument, among them `--mode`,
 `--dangerously-skip-permissions`, `--add-dir`, `--settings`, `--json-schema`,
 `--remote-agent`, `--resume` and `--continue`, before it reads the request.
 `--print-timeout` is not used; `session.timeout_seconds` bounds the run. The
-model name may hold spaces and parentheses, as `agy models` lists it
+model name may hold spaces and parentheses
 (`[A-Za-z0-9][A-Za-z0-9 ._()-]*`, at most 100 characters), and `--effort` is one
-of `low`, `medium`, `high`, `xhigh`, `max`. The adapter refuses an `agy` older
-than 1.5.13, the oldest release that applies `--mode` in print mode and that the
-runtime package supports, with the refusal `version_unsupported`, which the engine maps to
+of `low`, `medium`, `high`, `xhigh`, `max`. Use the model id without an effort
+suffix, such as `gemini-4-hydrogen`: agy refuses an id that carries the effort
+(`gemini-4-hydrogen-low`) together with `--effort`, and refuses `--effort` with
+a display name such as `Gemini 4 Hydrogen`. The adapter refuses an `agy` older
+than 1.5.13, the oldest release that the runtime package supports, with the
+refusal `version_unsupported`, which the engine maps to
 `review_adapter_outdated` and does not retry with a fresh session.
 
 **Read-only.** agy documents its own enforcement in print mode only in part, so
 the run is held by several layers and fails closed:
 
-1. `--mode plan`, which the adapter always passes.
-2. `--sandbox`, which is meant to limit the network and the writes of shell
-   commands. It is a no-op on a host without an operating-system sandbox, and it
-   covers shell commands, not necessarily the file-edit tools. Its effect is not
-   verified until the live test.
+1. `--sandbox`, which is meant to limit the network and the writes of shell
+   commands. It is a no-op on a host without an operating-system sandbox. Every
+   shell command is denied by the rules of item 3, so the sandbox is a second
+   layer only.
+2. `--disable-slash-commands`, which stops skill expansion from the checkout.
+   With it agy ignores `--mode plan`, so the adapter does not pass it.
 3. `--settings` with permission rules: the allow list is empty, and
-   `read_file(*)`, `write_file(*)`, `edit_file(*)` and `command(*)` are denied
-   outright. No shell command or file read is allowed, because a prefix rule
-   could match a compound command (`;`, `&&`, a pipe, `$(...)`) and a
-   `read_file` rule names no path bound, so a prompt-injected model could read a
-   file outside the worktree, such as the agy credential in the daemon user's
-   home, and quote it in a finding that the engine publishes. That the deny
-   rules match these tool names and refuse the calls in plan mode is not
-   verified until the live test. In print mode a tool call that needs approval
-   is meant to be soft-denied: the run continues, exits 0 and writes a notice
-   to stderr (unverified). The reviewer does not need a shell command to read the change:
+   `command(*)`, `download_url(*)`, `execute_url(*)`, `mcp(*)`, `read_file(*)`,
+   `read_url(*)` and `write_file(*)` are denied outright, which covers every
+   action of agy's permission engine. No shell command or file read is allowed,
+   because a prefix rule could match a compound command (`;`, `&&`, a pipe,
+   `$(...)`) and a `read_file` rule names no path bound, so a prompt-injected
+   model could read a file outside the worktree, such as the agy credential in
+   the daemon user's home, and quote it in a finding that the engine publishes.
+   A live run on agy 1.5.17 showed the deny rules refusing `read_file` of a path
+   inside and outside the worktree, shell commands (`grep`, `find`, `curl`, `id`)
+   and file writes, with `Permission denied ... Matches user-configured deny
+   rule` in the model's tool result and a run that still exits 0. The web search
+   tool (`search_web`) is not an action of the engine and ran despite the rules:
+   it cannot be denied (see the residual risk). The reviewer does not need a shell command to read the change:
    the adapter reads the diff itself and appends it to the prompt (see "The
    change" below).
 4. Workspace trust is never granted: the adapter writes no `trustedWorkspaces`
@@ -425,10 +437,13 @@ the run is held by several layers and fails closed:
    `version_unsupported` or `diff_too_large`), and no agy output.
 8. The environment rules below.
 
-The residual risk is a write outside the worktree, or a program run on the
-host, by a call that plan mode and the permission rules miss: a file-edit tool,
-or a shell command that runs although it needs approval, or a read of a file outside the worktree
-that agy allows without approval and the model quotes in a finding. The checks above do not see it afterwards (see the
+The residual risk is a call that the permission rules do not cover. The web
+search tool is one: it ran in the live check although every action of the
+permission engine was denied, so the model could put text of the diff or of the
+request into a search query. Hooks and plugins that the daemon user installed in
+`~/.gemini` also run, and a checkout's `.agents/mcp_config.json` started its
+server in an untrusted run, which is why item 5 refuses it. The checks above do
+not see such a call afterwards (see the
 [threat model](../safety/threat-model.md)). The diff and the commit messages
 that reach the model are controlled by the pull request, so run the reviewer on
 a host and account that hold nothing else.
@@ -510,8 +525,8 @@ use `base = "agy"`; `render_profile.py` copies only `OTEL_*` keys from its
 `[env]`, names every other key on stderr and refuses any source argument other
 than `--model` and `--effort`. The profile turns off resuming and writes the
 empty detection manifest, because the adapter renders no prompt box, so
-`pohunek doctor` lists it with `profile_without_screen_readiness` as it does a
-Claude profile. The tests of the adapter are in `adapters/agy/tests` and use fake
+`pohunek doctor` lists it as a warning (check `agent_profile_<name>`, about the
+missing idle rule on a screen region) as it does a Claude profile. The tests of the adapter are in `adapters/agy/tests` and use fake
 executables only.
 
 ### The Codex adapter

@@ -346,7 +346,9 @@ A Gemini reviewer (`agy-structured`) fails in one of these ways:
 
 - `review_wrapper_invalid: agy exited with status N: <reason>` in the log: the
   Antigravity CLI itself failed, for example with `authentication required`, an
-  unknown `--model` or an API error (`AGY_ERROR`, status 3). The reason is the
+  unknown `--model`, a `--model` that carries an effort suffix together with
+  `--effort` (use `gemini-4-hydrogen`, not `gemini-4-hydrogen-low`), or an API
+  error. The reason is the
   last 512 bytes of its stderr, bounded and neutralized as for
   [Claude Code](#claude-code-failed). Sign in again as the daemon user on the
   review host, check the `model` of the profile against `agy models`, then

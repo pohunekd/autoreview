@@ -99,13 +99,17 @@ the engine publishes.
 These are not solved by autoreview. Operators must accept or mitigate them.
 
 - **An agy run may write outside the worktree or run a program.** The agy
-  adapter holds the run read-only with plan mode, a sandbox for shell commands,
-  deny rules for file reads, file edits and shell commands, an empty allow
-  list, and checks the worktree before and after the run. agy documents its
-  enforcement in print mode only in part, and whether the deny rules match and
-  refuse the calls in plan mode is not verified. A write outside the worktree, a command that runs anyway, or a
-  read of a file outside the worktree (the agy credential in the home, say) that
-  the model quotes in a finding, which the engine publishes, is not detected
+  adapter holds the run read-only with a sandbox for shell commands, deny rules
+  for every action of agy's permission engine (file reads and writes, URLs,
+  shell commands, MCP tools), an empty allow list, and checks the worktree
+  before and after the run. A live run on agy 1.5.17 showed those rules refusing
+  file reads, shell commands and file writes. The web search tool is not an
+  action of the permission engine and ran despite the rules, so a prompt-injected
+  model can send the diff and the request text to a web search. agy also loads the
+  hooks and plugins of the daemon user's own home (`~/.gemini`), and an untrusted
+  run loaded an MCP server named by `.agents/mcp_config.json` of the checkout, so
+  the adapter refuses such a checkout. A call that agy runs although a rule
+  names it, or a path that reaches an uncovered tool, is not detected
   afterwards, and the pull request controls
   the diff and commit messages that steer the model. The agy credential is the
   one in the daemon user's home, so run agy reviews on a dedicated review host

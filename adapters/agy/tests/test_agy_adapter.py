@@ -29,8 +29,10 @@ UNSIGNED = ["-c", "commit.gpgsign=false"]
 # The adapter starts as `env -S python3 -I`. The tests' interpreter comes first, so macOS does
 # not run it with Apple's older /usr/bin/python3.
 CHILD_PATH = f"{Path(sys.executable).parent}:/usr/bin:/bin"
-# The output envelope that the fake agy prints.
+# The output envelope that the adapter reports, and the stream-json output of the fake agy
+# that holds it as its result event.
 AGY_STDOUT = '{"status":"SUCCESS"}'
+AGY_STREAM = '{"event":"init","init":{}}\n{"event":"result","result":{"status":"SUCCESS"}}\n'
 PROFILE_ARGUMENTS = ["--model", "Gemini 3 Pro", "--effort", "high"]
 
 
@@ -149,28 +151,54 @@ class RequestTests(unittest.TestCase):
     def test_no_tool_call_is_allowed_without_approval(self) -> None:
         permissions = wrapper.SESSION_SETTINGS["permissions"]
         self.assertEqual(permissions["allow"], [])
-        for rule in ("read_file(*)", "write_file(*)", "edit_file(*)", "command(*)"):
-            self.assertIn(rule, permissions["deny"])
+        for action in (
+            "command",
+            "download_url",
+            "execute_url",
+            "mcp",
+            "read_file",
+            "read_url",
+            "write_file",
+        ):
+            self.assertIn(f"{action}(*)", permissions["deny"])
 
     def test_agy_arguments_end_with_the_fixed_read_only_tail(self) -> None:
         arguments = wrapper.agy_arguments("/usr/bin/agy", PROFILE_ARGUMENTS, '{"type":"object"}')
 
         self.assertEqual(arguments[:5], ["/usr/bin/agy", *PROFILE_ARGUMENTS])
-        self.assertEqual(arguments[5:8], ["--mode", "plan", "--sandbox"])
-        self.assertEqual(arguments[8], "--settings")
-        settings = json.loads(arguments[9])
+        self.assertEqual(arguments[5:7], ["--sandbox", "--settings"])
+        settings = json.loads(arguments[7])
         self.assertIn("write_file(*)", settings["permissions"]["deny"])
-        self.assertIn("edit_file(*)", settings["permissions"]["deny"])
         self.assertEqual(
-            arguments[10:],
+            arguments[8:],
             [
                 "--disable-slash-commands",
-                "--print",
+                "--input-format",
+                "stream-json",
                 "--output-format",
-                "json",
+                "stream-json",
                 "--json-schema",
                 '{"type":"object"}',
             ],
+        )
+
+    def test_the_result_event_of_the_stream_is_the_reported_envelope(self) -> None:
+        result = '{"event":"result","result":{"status":"SUCCESS","response":"café"}}'
+        stream = f'{{"event":"init"}}\nnot json\n{result}\n'.encode()
+        self.assertEqual(
+            wrapper.final_envelope(stream), '{"status":"SUCCESS","response":"café"}'.encode()
+        )
+        for unusable in (b"", b'{"event":"init"}\n', f"{result}\n{result}\n".encode()):
+            with self.subTest(stream=unusable):
+                self.assertEqual(wrapper.final_envelope(unusable), unusable)
+
+    def test_the_prompt_is_one_stream_json_user_event(self) -> None:
+        line = wrapper.stream_input('say "hi"\né')
+        self.assertTrue(line.endswith(b"\n"))
+        self.assertEqual(line.count(b"\n"), 1)
+        self.assertEqual(
+            json.loads(line),
+            {"event": "user", "message": {"content": 'say "hi"\né'}},
         )
 
     def test_agy_run_drops_session_identity_and_github_tokens(self) -> None:
@@ -343,7 +371,7 @@ class CheckoutTests(unittest.TestCase):
             f"printf '%s\\n' \"$@\" >{self.root / 'agy-arguments'}\n"
             f"cat >{self.root / 'agy-stdin'}\n"
             f"{during_run}\n"
-            f"printf '%s' '{AGY_STDOUT}'\n",
+            f"printf '%s' '{AGY_STREAM}'\n",
             encoding="utf-8",
         )
         fake.chmod(0o755)
@@ -439,12 +467,12 @@ class CheckoutTests(unittest.TestCase):
         diff = self.git(self.checkout, "diff", f"{self.base_sha}...{self.head_sha}") + "\n"
         self.assertIn("+changed line", diff)
         self.assertEqual(
-            (self.root / "agy-stdin").read_text(encoding="utf-8"),
-            wrapper.prompt_with_diff(self.prompt(), diff),
+            (self.root / "agy-stdin").read_bytes(),
+            wrapper.stream_input(wrapper.prompt_with_diff(self.prompt(), diff)),
         )
         arguments = (self.root / "agy-arguments").read_text(encoding="utf-8").splitlines()
         self.assertEqual(arguments[:4], PROFILE_ARGUMENTS)
-        self.assertEqual(arguments[4:7], ["--mode", "plan", "--sandbox"])
+        self.assertEqual(arguments[4], "--sandbox")
         self.assertEqual(arguments[-1], '{"properties":{"a":{},"b":{}},"type":"object"}')
 
     def test_head_missing_from_the_checkout_is_refused_before_agy_runs(self) -> None:
