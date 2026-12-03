@@ -33,7 +33,7 @@ autoreview init --dir DIR --login LOGIN --pohunek-host HOST --example NAME [--st
 [--gh-bin PATH] [--pohunek-bin PATH] [--pohunek-state-home PATH] [--pohunek-runtime-dir PATH] \
 [--notifier none|matrix|webhook] [--webhook-format json|slack|discord] \
 [--matrix-homeserver-url URL] [--matrix-room ROOM] [--matrix-mention-user USER]; \
-autoreview profiles install --host HOST --agent claude|codex --name NAME --model MODEL \
+autoreview profiles install --host HOST --agent claude|codex|agy --name NAME --model MODEL \
 --effort EFFORT --agent-binary PATH --maximum-input-bytes BYTES [--maximum-result-bytes BYTES \
 --maximum-retention-seconds SECONDS] --pohunek-timeout-seconds SECONDS [--replace]; \
 autoreview guard scan --lexicon PATH --max-input-bytes BYTES --threshold SCORE --fields LIST \

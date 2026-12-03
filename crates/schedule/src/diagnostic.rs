@@ -231,6 +231,19 @@ pub fn failure_explanation(code: &str) -> &'static str {
              head only has an older copy of a skill that the base branch changed, rebase the \
              pull request onto the base branch and push."
         }
+        "review_project_config_refused" => {
+            "The base branch of the pull request holds agy project configuration (hooks, MCP \
+             servers, plugins or agents under `.agents/` or `.gemini/`) that the agy CLI would \
+             load and run on the review host, so the agy adapter refused the review before agy \
+             started. Remove the entry from the base branch, or review the repository with a \
+             Claude or Codex reviewer."
+        }
+        "review_diff_too_large" => {
+            "The change of the pull request is larger than the agy adapter puts into the \
+             request, so the adapter refused the review rather than let the reviewer judge a \
+             partial diff. Review the pull request with a Claude or Codex reviewer, or split \
+             the change."
+        }
         "review_host_repo_hooks_unsupported" => {
             "A `checkout: head` review starts only with `--no-repo-hooks`, so the pull request's \
              own pohunek hooks never run, and the review host does not advertise that switch: \

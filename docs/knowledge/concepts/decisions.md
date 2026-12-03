@@ -26,7 +26,7 @@ toward the decision. Notes are published, but they never hold the merge back.
 - A finding is blocking only when the reviewer marks it `blocking` and its
   severity is `critical` or `high`, or `blocker`, which only a `codex-envelope`
   reviewer reports. A finding marked blocking at `medium` or `low` is a note.
-  The rule is the same for both protocols (see
+  The rule is the same for every protocol (see
   [reviewers and adapters](reviewers-and-adapters.md#protocols)).
 - A finding in a file the pull request does not change is a note (see
   [how it works](how-it-works.md#6-anchoring-findings-to-changed-lines)).

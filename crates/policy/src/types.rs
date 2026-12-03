@@ -68,6 +68,10 @@ pub enum Protocol {
     /// review wrapper.
     #[serde(rename = "codex-envelope")]
     CodexEnvelope,
+    /// Sends a JSON request with a schema and reads the `autoreview-agy/v1` structured result
+    /// wrapper of the Antigravity CLI (`agy`).
+    #[serde(rename = "agy-structured")]
+    AgyStructured,
     /// The empty wire value of an unset field; parsing never produces it.
     #[default]
     #[serde(rename = "")]
@@ -83,6 +87,7 @@ impl Protocol {
         match self {
             Self::ClaudeStructured => "claude-structured",
             Self::CodexEnvelope => "codex-envelope",
+            Self::AgyStructured => "agy-structured",
             Self::Unset => "",
             Self::Other(value) => value,
         }

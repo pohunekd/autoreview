@@ -98,9 +98,9 @@ Whatever the model reads and returns, the engine does the following.
 
 | Control | What it stops |
 |---|---|
-| Read-only reviewer run | A reviewer that tries to change the repository, post or approve on its own. Reviews run as read-only adapters (`claude-structured` and `codex-envelope`). |
+| Read-only reviewer run | A reviewer that tries to change the repository, post or approve on its own. Reviews run as read-only adapters (`claude-structured`, `agy-structured` and `codex-envelope`). The agy adapter also refuses a checkout that carries agy hooks, MCP servers or plugins, and runs only on a base checkout. |
 | No GitHub token in the session | The reviewer cannot call GitHub. Tokens exist only on the autoreview host and reach only the `gh` calls of their repositories. |
-| Schema-validated output | Free text in place of the result. `claude-structured` enforces the verdict schema; `codex-envelope` results are parsed and validated by the engine. Unusable output gets a fresh session. |
+| Schema-validated output | Free text in place of the result. `claude-structured` enforces the verdict schema; `codex-envelope` and `agy-structured` results are parsed and validated by the engine. Unusable output gets a fresh session. |
 | Bounds on the result | Oversized or padded output: `result_max_bytes`, `max_findings`, `max_tests`, summary, title and body lengths. Over a bound, the result is rejected. |
 | Publication only through the engine | A model cannot publish. The engine builds the GitHub review from the validated result. |
 | Neutralized Markdown | Mentions that would ping people, raw HTML, images that GitHub would fetch (a tracking pixel), and HTML comment delimiters that could fake the hidden review marker. |

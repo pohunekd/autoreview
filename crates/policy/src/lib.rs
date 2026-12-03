@@ -137,7 +137,7 @@ pub enum Error {
     },
 
     /// A reviewer protocol is unknown.
-    #[error("reviewer {id}: protocol must be claude-structured or codex-envelope")]
+    #[error("reviewer {id}: protocol must be claude-structured, codex-envelope or agy-structured")]
     ReviewerProtocol {
         /// The reviewer id.
         id: String,
@@ -231,6 +231,13 @@ pub enum Error {
     /// The reviewers of a pipeline use different protocols.
     #[error("pipeline {pipeline}: all reviewers must use the same protocol")]
     MixedProtocols {
+        /// The pipeline name.
+        pipeline: String,
+    },
+
+    /// A pipeline of `agy-structured` reviewers does not use the base checkout.
+    #[error("pipeline {pipeline}: agy-structured reviewers need checkout: base")]
+    AgyCheckout {
         /// The pipeline name.
         pipeline: String,
     },

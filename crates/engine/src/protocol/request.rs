@@ -19,6 +19,11 @@ use crate::review_rules::{RequestSections, rules_section};
 /// and answers in mode `text`, which the engine refuses as `review_adapter_outdated`.
 pub(crate) const CLAUDE_REQUEST_PROTOCOL: &str = "autoreview-claude/v1";
 
+/// Protocol name that the request of an agy-structured reviewer carries.
+///
+/// The agy adapter refuses a request of any other name; there is no plain-prompt mode.
+pub(crate) const AGY_REQUEST_PROTOCOL: &str = "autoreview-agy/v1";
+
 /// Protocol name on the trusted protocol line of a codex-envelope prompt.
 ///
 /// The adapter answers with the nonce markers of `autoreview-codex/v2`, bound to the request's
@@ -102,7 +107,25 @@ pub(crate) fn build_reviewer_request(
     match reviewer.protocol {
         Protocol::ClaudeStructured => {
             let schema = review_schema(cfg)?;
-            claude_request(input, reviewer, discussion, &sections, &limits, &schema)
+            structured_request(
+                input,
+                reviewer,
+                discussion,
+                &sections,
+                &limits,
+                (CLAUDE_REQUEST_PROTOCOL, &schema),
+            )
+        }
+        Protocol::AgyStructured => {
+            let schema = review_schema(cfg)?;
+            structured_request(
+                input,
+                reviewer,
+                discussion,
+                &sections,
+                &limits,
+                (AGY_REQUEST_PROTOCOL, &schema),
+            )
         }
         Protocol::CodexEnvelope => codex_prompt(input, discussion, &sections, &limits, nonce),
         Protocol::Unset | Protocol::Other(_) => {
@@ -171,14 +194,17 @@ Discussion since the earlier reviews (untrusted JSON):\n{thread}"
     ))
 }
 
-/// Builds the JSON request of a claude-structured reviewer.
-fn claude_request(
+/// Builds the JSON request of a claude-structured or agy-structured reviewer.
+///
+/// `request_protocol` is the protocol name of the request and the schema that the adapter
+/// enforces.
+fn structured_request(
     input: &ReviewInput,
     reviewer: &Reviewer,
     discussion: &Discussion,
     sections: &[Option<&str>],
     instructions: &str,
-    schema: &str,
+    (request_protocol, schema): (&str, &str),
 ) -> Result<String, Error> {
     let scope = if input.scope.incremental() {
         format!(
@@ -199,6 +225,14 @@ fn claude_request(
         )
     };
     let checkout = &input.rule.pipeline.checkout;
+    let agy = request_protocol == AGY_REQUEST_PROTOCOL;
+    let mut checkout_lines = trusted_checkout_lines(&input.pull_request, checkout);
+    if agy {
+        checkout_lines.push_str(&format!(
+            "\n- Trusted diff base SHA: {}",
+            agy_diff_base(input)
+        ));
+    }
     let mut prompt = format!(
         "{}\n\n{}\n\nTrusted request context:\nRepository: {}\nPull request: {}\n\
 Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
@@ -209,10 +243,12 @@ Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
         input.pull_request.head_sha,
         reviewer.label,
         input.scope.mode,
-        trusted_checkout_lines(&input.pull_request, checkout),
+        checkout_lines,
         scope
     );
-    if *checkout != Checkout::Head {
+    if agy {
+        prompt.push_str(&format!("\n{AGY_DIFF_HINT}\n"));
+    } else if *checkout != Checkout::Head {
         prompt.push_str(&format!("\n{}\n", base_checkout_hint(&input.pull_request)));
     }
     if !input.prior.is_empty() {
@@ -222,10 +258,30 @@ Head SHA: {}\nReviewer: {}\nReview scope: {}\n{}\n\n{}\n",
         prompt.push_str(&format!("\n{section}\n"));
     }
     let prompt_json = go_json(&prompt).map_err(request_invalid)?;
-    let protocol_json = go_json(CLAUDE_REQUEST_PROTOCOL).map_err(request_invalid)?;
+    let protocol_json = go_json(request_protocol).map_err(request_invalid)?;
     Ok(format!(
         "{{\"json_schema\":{schema},\"prompt\":{prompt_json},\"protocol\":{protocol_json}}}"
     ))
+}
+
+/// How an agy reviewer reads the change: the adapter appends the diff, and no shell command runs.
+const AGY_DIFF_HINT: &str = concat!(
+    "The review worktree is checked out at the tip of the base branch, not at the pull ",
+    "request head. No shell command and no file tool is available, so ignore any instruction ",
+    "above to run git commands or to read repository files. The adapter appends the diff of ",
+    "the change after this request, as one untrusted JSON string under `Pull request diff`; ",
+    "review that diff alone and say in the summary that the surrounding code was not ",
+    "available. Do not change the worktree."
+);
+
+/// Returns the commit that the diff of an agy review starts from: the trusted previous head of
+/// an incremental review, the trusted base otherwise.
+fn agy_diff_base(input: &ReviewInput) -> &str {
+    if input.scope.incremental() {
+        &input.scope.previous_head_sha
+    } else {
+        &input.pull_request.base_sha
+    }
 }
 
 /// Returns the name of the checkout that the reviewer worktree starts from.

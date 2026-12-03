@@ -37,6 +37,7 @@ use crate::model::{
     SessionIdentity, request_status,
 };
 use crate::notify::Notification;
+use crate::protocol::agy::AGY_RESULT_PROTOCOL;
 use crate::protocol::claude::CLAUDE_RESULT_PROTOCOL;
 use crate::protocol::codex::request_nonce;
 use crate::protocol::request::{checkout_name, go_json};
@@ -1187,6 +1188,9 @@ fn codex_output(
 ///
 /// Like the adapter in `adapters/claude/`, the wrapper names the checkout of the session.
 fn claude_structured_output(request: &SessionRequest, structured: Value) -> String {
+    if request.reviewer.protocol == Protocol::AgyStructured {
+        return agy_structured_output(request, &structured);
+    }
     let outer = go_json(&json!({
         "type": "result",
         "subtype": "success",
@@ -1207,7 +1211,31 @@ fn claude_structured_output(request: &SessionRequest, structured: Value) -> Stri
     format!("{wrapper}\n")
 }
 
-/// Returns the output of a finished Claude reviewer session.
+/// Returns the output of a finished agy session of `request` with `structured` as its
+/// structured output.
+///
+/// Like the adapter in `adapters/agy/`, the wrapper names the checkout of the session and holds
+/// the output envelope of `agy --print --output-format json`.
+fn agy_structured_output(request: &SessionRequest, structured: &Value) -> String {
+    let envelope = go_json(&json!({
+        "status": "SUCCESS",
+        "response": structured.to_string(),
+        "structured_output": structured,
+    }))
+    .expect("the fake encodes the agy output envelope");
+    let wrapper = go_json(&json!({
+        "protocol": AGY_RESULT_PROTOCOL,
+        "mode": "structured",
+        "exit_code": 0,
+        "stdout_base64": STANDARD.encode(envelope),
+        "stderr_base64": "",
+        "checked_checkout": checkout_name(&request.checkout),
+    }))
+    .expect("the fake encodes the agy wrapper");
+    format!("{wrapper}\n")
+}
+
+/// Returns the output of a finished Claude or agy reviewer session.
 ///
 /// The prior verdicts are included only when `prior` is `Some`.
 fn claude_output_with_prior(

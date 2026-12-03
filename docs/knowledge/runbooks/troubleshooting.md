@@ -73,6 +73,7 @@ one line.
 | `review_result_invalid: Claude adapter refused the run: claude-adapter: ...` in the log | The Claude adapter refused the worktree, before or after Claude Code ran | [Codex checkout refused](#codex-checkout-refused) |
 | `review_wrapper_invalid`, `review_wrapper_invalid: Claude Code exited with status N: ...` in the log | A Claude result line was unusable, or Claude Code itself failed | [Claude Code failed](#claude-code-failed) |
 | `claude_result_invalid`, `claude_result_mismatch` | Claude Code's result message was unusable, or its prose disagreed with its structured output; not retried | [Reviewer output](#reviewer-output) |
+| `agy_result_invalid`, `review_project_config_refused`, `review_wrapper_invalid: agy exited with status N: ...` in the log | The agy output was not a finished structured run, the checkout holds agy hooks, MCP servers or plugins, or the agy CLI itself failed | [agy reviewer failed](#agy-reviewer-failed) |
 | `reviewer_usage_limited` | Claude Code ended a reviewer run on the rate or usage limit of its model account | [Reviewer usage limit](#reviewer-usage-limit) |
 | `review_head_unavailable` | A reviewer on a base checkout stopped: the pull request head commit is not in the review host's repository | [Head commit unavailable](#head-commit-unavailable) |
 | `review_head_skills_refused` | The Codex adapter refused a `head` checkout whose repository skills differ from the trusted base | [Codex checkout refused](#codex-checkout-refused) |
@@ -338,6 +339,45 @@ unreadable result line, or one of another protocol or mode with status 0. The
 result line in the session output holds the whole stderr in `stderr_base64`.
 The engine reads the stderr that every Claude adapter already sends, so no
 `autoreview profiles install` is needed for this reason.
+
+### agy reviewer failed
+
+A Gemini reviewer (`agy-structured`) fails in one of these ways:
+
+- `review_wrapper_invalid: agy exited with status N: <reason>` in the log: the
+  Antigravity CLI itself failed, for example with `authentication required`, an
+  unknown `--model`, a `--model` that carries an effort suffix together with
+  `--effort` (use `gemini-4-hydrogen`, not `gemini-4-hydrogen-low`), or an API
+  error. The reason is the
+  last 512 bytes of its stderr, bounded and neutralized as for
+  [Claude Code](#claude-code-failed). Sign in again as the daemon user on the
+  review host, check the `model` of the profile against `agy models`, then
+  `autoreview retry` the pull request. The engine reads no usage limit from agy
+  output, so a quota error shows up here.
+- `agy_result_invalid`: the JSON output of the run is not a finished structured
+  run: its `status` is not `SUCCESS`, `structured_output` is missing or not the
+  review artifact, its `response` disagrees with `structured_output`, or a key is
+  repeated. The reviewer gets a fresh session.
+- `review_adapter_outdated` for an agy profile: the agy on the review host is
+  older than 1.5.13, or its version cannot be read. The review stops without a
+  fresh session. Update agy on the review host, then `autoreview retry` the
+  pull request.
+- `review_diff_too_large`: the diff of the change is over 262144 bytes, which
+  is all the agy adapter puts into the request, because the reviewer has no
+  shell command to read more. The review stops without a fresh session. Review
+  the pull request with a Claude or Codex reviewer, or split the change.
+- `review_project_config_refused`: the checkout of the base branch holds agy
+  project configuration that agy would load as code or tool servers
+  (`.agents/hooks.json`, `.agents/mcp_config.json`, `.agents/plugins/`,
+  `.agents/plugins.json`, `.agents/skills.json`, `.agents/agents/`,
+  `.gemini/settings.json`, `.gemini/hooks.json` or `.gemini/mcp_config.json`, at
+  any depth). The adapter refuses the review before agy starts, and the review
+  stops without a fresh session. Remove the entry from the base branch of the
+  repository, or review the repository with a Claude or Codex reviewer.
+- `review_result_invalid: agy adapter refused the run: agy-adapter: ...`: the
+  adapter refused the checkout (`checkout_invalid`), for example a tree that is
+  not clean after the run. An `agy` that is too old is not this case: it is
+  `review_adapter_outdated`, above, and it is not retried.
 
 ### Reviewer usage limit
 

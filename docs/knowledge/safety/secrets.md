@@ -142,7 +142,7 @@ content. Keep the reviewer's environment free of secrets:
 - **Keep review hosts free of GitHub tokens.** The tokens belong to the
   autoreview host. The review host needs only the pohunek daemon and the
   runtime.
-- The Claude and Codex adapters drop `GH_TOKEN`, `GITHUB_TOKEN`,
+- The Claude, agy and Codex adapters drop `GH_TOKEN`, `GITHUB_TOKEN`,
   `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `MATRIX_ACCESS_TOKEN`, the
   pohunek session identity and every `AUTOREVIEW_` variable from the agent's
   environment, for a run and for its `--version` probe. Any other secret in the

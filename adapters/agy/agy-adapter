@@ -1,0 +1,730 @@
+#!/usr/bin/env -S python3 -I
+"""Bridge one Pohunek initial-input frame into Antigravity CLI (agy) print mode."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import signal
+import stat
+import subprocess
+import sys
+import termios
+import tty
+from typing import BinaryIO, NoReturn
+
+
+BRACKETED_PASTE_START = b"\x1b[200~"
+BRACKETED_PASTE_END = b"\x1b[201~"
+SUBMIT = b"\r"
+EXIT_USAGE = 64
+REQUEST_PROTOCOL = "autoreview-agy/v1"
+RESULT_PROTOCOL = "autoreview-agy/v1"
+MODE_STRUCTURED = "structured"
+PROGRAM_NAME = "agy-adapter"
+# The renderer writes the agy path into this file next to the wrapper. The bare --version
+# probe gets no arguments and no profile environment, so the file is the only place both the
+# probe and a launch can read it from.
+SIDECAR_SUFFIX = ".agy-binary"
+# Variables that neither the agy run nor its --version probe may see: pohunek session
+# identity, GitHub tokens and the Matrix token. Names with the AUTOREVIEW_ prefix are dropped
+# too.
+DROPPED_ENVIRONMENT = frozenset(
+    {
+        "POHUNEK_SESSION_ID",
+        "POHUNEK_DAEMON_ID",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+        "MATRIX_ACCESS_TOKEN",
+    }
+)
+DROPPED_ENVIRONMENT_PREFIX = "AUTOREVIEW_"
+# The engine writes these trusted lines; untrusted text never starts a line of its prompt.
+TRUSTED_HEAD_PATTERN = re.compile(r"(?m)^- Trusted head SHA: ([0-9a-f]{40})$")
+TRUSTED_BASE_PATTERN = re.compile(r"(?m)^- Trusted base SHA: ([0-9a-f]{40})$")
+TRUSTED_CHECKOUT_PATTERN = re.compile(r"(?m)^- Trusted checkout: (.*)$")
+TRUSTED_DIFF_BASE_PATTERN = re.compile(r"(?m)^- Trusted diff base SHA: ([0-9a-f]{40})$")
+CHECKOUT_BASE = "base"
+# The run has no shell command, so the adapter reads the change with git and appends it to the
+# prompt. A change over this many bytes of diff is refused rather than shown in part.
+DIFF_MAXIMUM_BYTES = 262144
+DIFF_SECTION_TITLE = "Pull request diff (untrusted JSON string):"
+# Leads the diff when an incremental range cannot be used and the whole change is shown.
+FULL_DIFF_NOTE = (
+    "[Adapter note: the range since the previous review was not usable, so this is the "
+    "whole change from the base.]\n"
+)
+REFUSAL_DIFF_TOO_LARGE = "diff_too_large"
+# The engine reads the refusal field of the result envelope by these exact values.
+REFUSAL_HEAD_UNAVAILABLE = "head_unavailable"
+REFUSAL_CHECKOUT_INVALID = "checkout_invalid"
+REFUSAL_PROJECT_CONFIG = "project_config"
+REFUSAL_VERSION_UNSUPPORTED = "version_unsupported"
+# The oldest agy that the runtime package supports.
+MINIMUM_VERSION = (1, 5, 13)
+VERSION_PATTERN = re.compile(rb"^(\d+)\.(\d+)\.(\d+)\s*$")
+VERSION_PROBE_TIMEOUT_SECONDS = 30
+# Project entries that agy loads as code or tool servers once a folder is trusted, by the name
+# of the folder that holds them. A checkout that carries one is refused, whatever its content.
+PROJECT_CONFIG_ENTRIES = {
+    ".agents": frozenset(
+        {
+            "hooks.json",
+            "mcp_config.json",
+            "plugins",
+            "plugins.json",
+            "skills.json",
+            "agents",
+        }
+    ),
+    ".gemini": frozenset({"settings.json", "hooks.json", "mcp_config.json"}),
+}
+FOLDED_PROJECT_CONFIG_ENTRIES = {
+    folder.casefold(): frozenset(name.casefold() for name in names)
+    for folder, names in PROJECT_CONFIG_ENTRIES.items()
+}
+GIT_DIRECTORY = ".git"
+# Profile arguments the adapter accepts: each option exactly once, with one value.
+MODEL_OPTION = "--model"
+EFFORT_OPTION = "--effort"
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()-]*$")
+MODEL_NAME_MAXIMUM_CHARACTERS = 100
+EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
+# Permission rules of the run, as the `permissions` key of agy's settings.json: nothing is
+# allowed, and every action of agy's permission engine is denied outright (file reads and
+# writes, URLs, shell commands, MCP tools). A `read_file(*)` rule names no path bound and could
+# read the daemon user's credentials; the change reaches the model in the prompt, so the run
+# needs no tool. The web search tool is not an action of the engine and cannot be denied.
+SESSION_SETTINGS = {
+    "permissions": {
+        "allow": [],
+        "deny": [
+            "command(*)",
+            "download_url(*)",
+            "execute_url(*)",
+            "mcp(*)",
+            "read_file(*)",
+            "read_url(*)",
+            "write_file(*)",
+        ],
+    }
+}
+
+
+class InputFrameError(ValueError):
+    """Raised when the initial-input frame is absent or malformed."""
+
+
+class HeadUnavailableError(InputFrameError):
+    """Raised when the trusted pull request head is not in the review checkout."""
+
+
+class ProjectConfigError(InputFrameError):
+    """Raised when the review checkout carries project configuration that agy would load."""
+
+
+class DiffTooLargeError(InputFrameError):
+    """Raised when the diff of the change is over `DIFF_MAXIMUM_BYTES`."""
+
+
+class VersionUnsupportedError(InputFrameError):
+    """Raised when the agy executable is older than the supported minimum."""
+
+
+def read_exact(stream: BinaryIO, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.read(size - len(data))
+        if not chunk:
+            raise InputFrameError("initial input ended unexpectedly")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def read_framed_prompt(stream: BinaryIO, maximum_bytes: int) -> str:
+    if read_exact(stream, len(BRACKETED_PASTE_START)) != BRACKETED_PASTE_START:
+        raise InputFrameError("initial input is missing the bracketed-paste start marker")
+
+    payload = bytearray()
+    while not payload.endswith(BRACKETED_PASTE_END):
+        payload.extend(read_exact(stream, 1))
+        if len(payload) > maximum_bytes + len(BRACKETED_PASTE_END):
+            raise InputFrameError("initial input exceeds the configured byte limit")
+
+    del payload[-len(BRACKETED_PASTE_END) :]
+    if read_exact(stream, len(SUBMIT)) != SUBMIT:
+        raise InputFrameError("initial input is missing the submit marker")
+    if not payload:
+        raise InputFrameError("initial input must not be empty")
+
+    try:
+        return payload.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise InputFrameError("initial input is not valid UTF-8") from error
+
+
+def validate_executable(path: str) -> None:
+    if not os.path.isabs(path):
+        raise InputFrameError("agy executable must be an absolute path")
+    try:
+        mode = os.stat(path).st_mode
+    except OSError as error:
+        raise InputFrameError("agy executable is unavailable") from error
+    if not stat.S_ISREG(mode) or not os.access(path, os.X_OK):
+        raise InputFrameError("agy executable is not an executable regular file")
+
+
+def secure_regular_file(path: str) -> None:
+    metadata = os.lstat(path)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise InputFrameError("agy path file must be a regular file")
+    if metadata.st_uid != os.geteuid():
+        raise InputFrameError("agy path file must be owned by the current user")
+    if metadata.st_mode & 0o022:
+        raise InputFrameError("agy path file must not be group or world writable")
+
+
+def sidecar_path() -> str:
+    return os.path.realpath(__file__) + SIDECAR_SUFFIX
+
+
+def read_agy_binary(sidecar: str) -> str:
+    try:
+        secure_regular_file(sidecar)
+        with open(sidecar, encoding="utf-8") as stream:
+            content = stream.read()
+    except FileNotFoundError as error:
+        raise InputFrameError(f"agy path file {sidecar} is missing") from error
+    except (OSError, UnicodeDecodeError) as error:
+        raise InputFrameError(f"agy path file {sidecar} is unreadable") from error
+    path = content.removesuffix("\n")
+    if not path or "\n" in path:
+        raise InputFrameError(f"agy path file {sidecar} must hold one path")
+    validate_executable(path)
+    return path
+
+
+def agy_environment(environment: dict[str, str]) -> dict[str, str]:
+    return {
+        name: value
+        for name, value in environment.items()
+        if name not in DROPPED_ENVIRONMENT
+        and not name.startswith(DROPPED_ENVIRONMENT_PREFIX)
+    }
+
+
+def fail(message: str) -> NoReturn:
+    print(f"{PROGRAM_NAME}: {message}", file=sys.stderr)
+    raise SystemExit(EXIT_USAGE)
+
+
+def parse_request(raw_prompt: str, maximum_bytes: int) -> tuple[str, str]:
+    """Returns the prompt and the canonical schema of a structured request.
+
+    Any other input is refused: there is no plain-prompt mode.
+    """
+    try:
+        value = json.loads(raw_prompt)
+    except json.JSONDecodeError as error:
+        raise InputFrameError("request must be a structured JSON envelope") from error
+    if (
+        not isinstance(value, dict)
+        or value.get("protocol") != REQUEST_PROTOCOL
+        or set(value) != {"protocol", "prompt", "json_schema"}
+    ):
+        raise InputFrameError("structured request envelope is invalid")
+    prompt = value["prompt"]
+    schema = value["json_schema"]
+    if not isinstance(prompt, str) or not prompt or not isinstance(schema, dict) or not schema:
+        raise InputFrameError("structured request envelope is invalid")
+    canonical_schema = json.dumps(
+        schema,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    if len(canonical_schema.encode("utf-8")) > maximum_bytes:
+        raise InputFrameError("JSON schema exceeds the configured byte limit")
+    return prompt, canonical_schema
+
+
+def parse_profile_arguments(arguments: list[str]) -> list[str]:
+    """Returns `--model` and `--effort` with their values, or refuses any other argument."""
+    values: dict[str, str] = {}
+    index = 0
+    while index < len(arguments):
+        option = arguments[index]
+        if option not in (MODEL_OPTION, EFFORT_OPTION) or option in values:
+            raise InputFrameError("profile arguments must be one --model and one --effort")
+        if index + 1 >= len(arguments):
+            raise InputFrameError(f"profile argument {option} has no value")
+        values[option] = arguments[index + 1]
+        index += 2
+    if set(values) != {MODEL_OPTION, EFFORT_OPTION}:
+        raise InputFrameError("profile arguments must be one --model and one --effort")
+    model = values[MODEL_OPTION]
+    if len(model) > MODEL_NAME_MAXIMUM_CHARACTERS or MODEL_NAME.fullmatch(model) is None:
+        raise InputFrameError("profile model name is invalid")
+    if values[EFFORT_OPTION] not in EFFORT_LEVELS:
+        raise InputFrameError("profile effort level is invalid")
+    return [MODEL_OPTION, model, EFFORT_OPTION, values[EFFORT_OPTION]]
+
+
+def result_envelope(
+    return_code: int, stdout: bytes, stderr: bytes, checked_checkout: str
+) -> bytes:
+    """Returns the result line of an agy run on the checkout the adapter checked.
+
+    The engine refuses a result without `checked_checkout`. The output of agy is only in the
+    base64 fields and cannot add a field.
+    """
+    return json.dumps(
+        {
+            "protocol": RESULT_PROTOCOL,
+            "mode": MODE_STRUCTURED,
+            "exit_code": return_code,
+            "stdout_base64": base64.b64encode(stdout).decode("ascii"),
+            "stderr_base64": base64.b64encode(stderr).decode("ascii"),
+            "checked_checkout": checked_checkout,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8") + b"\n"
+
+
+def refusal_envelope(refusal: str, message: str) -> bytes:
+    """Returns the result line of a run that the adapter refused before or after agy."""
+    return json.dumps(
+        {
+            "protocol": RESULT_PROTOCOL,
+            "mode": MODE_STRUCTURED,
+            "exit_code": EXIT_USAGE,
+            "stdout_base64": "",
+            "stderr_base64": base64.b64encode(
+                f"{PROGRAM_NAME}: {message}\n".encode("utf-8")
+            ).decode("ascii"),
+            "refusal": refusal,
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    ).encode("utf-8") + b"\n"
+
+
+def trusted_head_sha(prompt: str) -> str:
+    matches = TRUSTED_HEAD_PATTERN.findall(prompt)
+    if len(matches) != 1:
+        raise InputFrameError("trusted pull request head is missing or ambiguous")
+    return matches[0]
+
+
+def trusted_base_sha(prompt: str) -> str:
+    matches = TRUSTED_BASE_PATTERN.findall(prompt)
+    if len(matches) != 1:
+        raise InputFrameError("trusted pull request base is missing or ambiguous")
+    return matches[0]
+
+
+def trusted_diff_base_sha(prompt: str) -> str:
+    matches = TRUSTED_DIFF_BASE_PATTERN.findall(prompt)
+    if len(matches) != 1:
+        raise InputFrameError("trusted diff base is missing or ambiguous")
+    return matches[0]
+
+
+def read_change_diff(prompt: str, cwd: str) -> str:
+    """Returns the diff from the trusted diff base to the trusted head, at most `DIFF_MAXIMUM_BYTES`.
+
+    The model has no shell command, so this is how it sees the change. External diff programs
+    and text conversion are off, so the checkout's attributes run nothing. A diff over the limit
+    is refused with `DiffTooLargeError`.
+    """
+    diff_base = trusted_diff_base_sha(prompt)
+    base = trusted_base_sha(prompt)
+    head = trusted_head_sha(prompt)
+    if diff_base != base:
+        if incremental_range_usable(diff_base, base, head, cwd):
+            try:
+                return run_change_diff(diff_base, head, cwd)
+            except DiffTooLargeError:
+                pass
+        return FULL_DIFF_NOTE + run_change_diff(base, head, cwd)
+    return run_change_diff(base, head, cwd)
+
+
+def merge_base(first: str, second: str, cwd: str) -> str | None:
+    completed = subprocess.run(
+        git_command("merge-base", first, second),
+        capture_output=True,
+        check=False,
+        cwd=cwd,
+    )
+    if completed.returncode != 0:
+        return None
+    return completed.stdout.decode("utf-8", errors="replace").strip()
+
+
+def incremental_range_usable(diff_base: str, base: str, head: str, cwd: str) -> bool:
+    """Tells whether `diff_base...head` holds only the pull request's own later changes.
+
+    The range is not usable when the previous head is missing from the checkout, is not an
+    ancestor of the head (the history was rewritten, so the range would hide changes) or when the
+    base branch was merged into the pull request since then: that diff would carry the base
+    branch's changes as part of the change.
+    """
+    if not commit_available(diff_base, cwd) or not is_ancestor(diff_base, head, cwd):
+        return False
+    previous = merge_base(base, diff_base, cwd)
+    return previous is not None and previous == merge_base(base, head, cwd)
+
+
+def run_change_diff(start: str, head: str, cwd: str) -> str:
+    """Returns `git diff start...head`, refusing one over `DIFF_MAXIMUM_BYTES`."""
+    if not commit_available(start, cwd):
+        raise HeadUnavailableError("trusted diff base is unavailable in the review checkout")
+    process = subprocess.Popen(
+        git_command("diff", "--no-ext-diff", "--no-textconv", "--no-color", f"{start}...{head}", "--"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        cwd=cwd,
+    )
+    assert process.stdout is not None
+    with process.stdout:
+        data = process.stdout.read(DIFF_MAXIMUM_BYTES + 1)
+    if len(data) > DIFF_MAXIMUM_BYTES:
+        process.kill()
+        process.wait()
+        raise DiffTooLargeError("the change is larger than the adapter puts into the request")
+    if process.wait() != 0:
+        raise InputFrameError("the diff of the change cannot be read")
+    return data.decode("utf-8", errors="replace")
+
+
+def prompt_with_diff(prompt: str, diff: str) -> str:
+    """Appends `diff` as one JSON string line, so no diff text starts a line of the prompt."""
+    return f"{prompt}\n\n{DIFF_SECTION_TITLE}\n{json.dumps(diff, ensure_ascii=True)}\n"
+
+
+def require_base_checkout(prompt: str) -> None:
+    """Refuses a request whose trusted checkout line is not exactly `base`."""
+    matches = TRUSTED_CHECKOUT_PATTERN.findall(prompt)
+    if matches != [CHECKOUT_BASE]:
+        raise InputFrameError("agy reviews only the base checkout")
+
+
+def git_command(*arguments: str) -> list[str]:
+    """Returns git `arguments` without optional locks, so `git status` leaves the index alone."""
+    return ["git", "--no-optional-locks", *arguments]
+
+
+def checkout_head_sha(cwd: str | None = None) -> str:
+    completed = subprocess.run(
+        git_command("rev-parse", "--verify", "HEAD^{commit}"),
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=cwd,
+    )
+    head = completed.stdout.strip()
+    if completed.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise InputFrameError("review checkout HEAD is unavailable")
+    return head
+
+
+def verify_checkout_clean(cwd: str | None = None) -> None:
+    """Requires a tree without a change, an untracked file or an ignored file."""
+    status = subprocess.run(
+        git_command(
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=all",
+            "--ignored",
+            "--ignore-submodules=none",
+        ),
+        capture_output=True,
+        text=True,
+        errors="surrogateescape",
+        check=False,
+        cwd=cwd,
+    )
+    if status.returncode != 0:
+        raise InputFrameError("review checkout status is unavailable")
+    if status.stdout:
+        raise InputFrameError("review checkout is not clean")
+
+
+def commit_available(sha: str, cwd: str | None = None) -> bool:
+    available = subprocess.run(
+        git_command("cat-file", "-e", sha + "^{commit}"),
+        capture_output=True,
+        check=False,
+        cwd=cwd,
+    )
+    return available.returncode == 0
+
+
+def is_ancestor(ancestor: str, descendant: str, cwd: str | None = None) -> bool:
+    """Reports whether `ancestor` is `descendant` or one of its ancestors."""
+    checked = subprocess.run(
+        git_command("merge-base", "--is-ancestor", ancestor, descendant),
+        capture_output=True,
+        check=False,
+        cwd=cwd,
+    )
+    if checked.returncode not in (0, 1):
+        raise InputFrameError("review checkout history is unavailable")
+    return checked.returncode == 0
+
+
+def verify_base_checkout(prompt: str, cwd: str | None = None) -> str:
+    """Checks a base checkout and returns its HEAD; it reads only the local repository.
+
+    Pohunek starts the worktree at the fetched base branch tip, which is the trusted base or
+    a descendant of it unless the base branch was rewritten.
+    """
+    expected_head_sha = trusted_head_sha(prompt)
+    base_sha = trusted_base_sha(prompt)
+    checkout_sha = checkout_head_sha(cwd)
+    verify_checkout_clean(cwd)
+    if not commit_available(base_sha, cwd):
+        raise InputFrameError("trusted pull request base is unavailable in the review checkout")
+    # Pohunek fetches the head at session start; the adapter diffs it and nothing fetches during the run.
+    if not commit_available(expected_head_sha, cwd):
+        raise HeadUnavailableError(
+            "trusted pull request head is unavailable in the review checkout"
+        )
+    if is_ancestor(expected_head_sha, checkout_sha, cwd):
+        raise InputFrameError("review checkout HEAD is the pull request head or contains it")
+    if not is_ancestor(base_sha, checkout_sha, cwd):
+        raise InputFrameError(
+            "review checkout HEAD does not descend from the trusted pull request base"
+        )
+    return checkout_sha
+
+
+def verify_no_project_config(root: str) -> None:
+    """Refuses a worktree that holds an entry of `PROJECT_CONFIG_ENTRIES` at any depth.
+
+    The walk reads the disk, not git's index, and follows no link, so an untracked or ignored
+    entry is found too. The entry counts whatever its type: a link or an empty folder named
+    like one is refused as well. A link named like a folder of `PROJECT_CONFIG_ENTRIES` is
+    refused because the walk does not enter it, and names are compared without case because
+    a case-insensitive filesystem opens `.Agents/Hooks.json` as `.agents/hooks.json`.
+    """
+
+    def unreadable(error: OSError) -> NoReturn:
+        raise InputFrameError("review checkout cannot be scanned") from error
+
+    refused = ProjectConfigError("review checkout holds agy project configuration that is refused")
+    for directory, names, files in os.walk(root, onerror=unreadable, followlinks=False):
+        if GIT_DIRECTORY in names:
+            names.remove(GIT_DIRECTORY)
+        for name in (*names, *files):
+            if name.casefold() in FOLDED_PROJECT_CONFIG_ENTRIES and os.path.islink(
+                os.path.join(directory, name)
+            ):
+                raise refused
+        entries = FOLDED_PROJECT_CONFIG_ENTRIES.get(os.path.basename(directory).casefold())
+        if entries is not None and entries.intersection(
+            name.casefold() for name in (*names, *files)
+        ):
+            raise refused
+
+
+def verify_agy_version(agy_binary: str, environment: dict[str, str]) -> None:
+    """Refuses an agy older than `MINIMUM_VERSION` or one whose version cannot be read."""
+    try:
+        probe = subprocess.run(
+            [agy_binary, "--version"],
+            capture_output=True,
+            env=environment,
+            check=False,
+            timeout=VERSION_PROBE_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise VersionUnsupportedError("agy version cannot be read") from error
+    matched = VERSION_PATTERN.match(probe.stdout) if probe.returncode == 0 else None
+    if matched is None:
+        raise VersionUnsupportedError("agy version cannot be read")
+    version = tuple(int(part) for part in matched.groups())
+    if version < MINIMUM_VERSION:
+        minimum = ".".join(str(part) for part in MINIMUM_VERSION)
+        raise VersionUnsupportedError(f"agy {minimum} or later is required")
+
+
+def agy_arguments(
+    agy_binary: str, profile_arguments: list[str], json_schema: str
+) -> list[str]:
+    # --sandbox restricts shell commands, --settings adds the permission rules and
+    # --disable-slash-commands stops skill expansion from the checkout. `--print` takes its
+    # prompt from its argument and never from stdin, so the prompt goes on stdin as one
+    # stream-json user event; `--mode plan` has no effect with --disable-slash-commands.
+    return [
+        agy_binary,
+        *profile_arguments,
+        "--sandbox",
+        "--settings",
+        json.dumps(SESSION_SETTINGS, separators=(",", ":"), sort_keys=True),
+        "--disable-slash-commands",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--json-schema",
+        json_schema,
+    ]
+
+
+def stream_input(prompt: str) -> bytes:
+    """Returns the stdin of the run: one user event of the stream-json input format."""
+    event = {"event": "user", "message": {"content": prompt}}
+    return json.dumps(event, separators=(",", ":"), ensure_ascii=True).encode("ascii") + b"\n"
+
+
+def final_envelope(stream: bytes) -> bytes:
+    """Returns the result event of a stream-json run as the envelope `--output-format json` prints.
+
+    The run has one turn, so exactly one `result` event is expected. Any other stream is
+    returned as it is and the engine refuses it as not being an envelope.
+    """
+    results = []
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "result":
+            results.append(event.get("result"))
+    if len(results) != 1 or not isinstance(results[0], dict):
+        return stream
+    return json.dumps(results[0], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def exec_version_probe() -> NoReturn:
+    try:
+        agy_binary = read_agy_binary(sidecar_path())
+    except InputFrameError as error:
+        fail(str(error))
+    # The probe gets the environment of a review run, so it sees no dropped variable.
+    os.execve(agy_binary, [agy_binary, "--version"], agy_environment(dict(os.environ)))
+
+
+def hold_output() -> NoReturn:
+    """Keeps the wrapper alive after its result line, so the output stays readable."""
+    # Pohunek currently releases retained output when the root PTY process exits.
+    # Keep only this inert wrapper alive so a coordinator can read the exact
+    # completed output and remove the logical session after durable persistence.
+    while True:
+        signal.pause()
+
+
+def refuse(error: InputFrameError) -> NoReturn:
+    """Ends a run that the adapter refuses with a refusal envelope.
+
+    The envelope is the only output, because pohunek reads stderr from the same terminal. The
+    refusal is `head_unavailable`, `diff_too_large`, `project_config`, `version_unsupported` or,
+    for any other `InputFrameError`, `checkout_invalid`.
+    """
+    if isinstance(error, HeadUnavailableError):
+        refusal = REFUSAL_HEAD_UNAVAILABLE
+    elif isinstance(error, DiffTooLargeError):
+        refusal = REFUSAL_DIFF_TOO_LARGE
+    elif isinstance(error, ProjectConfigError):
+        refusal = REFUSAL_PROJECT_CONFIG
+    elif isinstance(error, VersionUnsupportedError):
+        refusal = REFUSAL_VERSION_UNSUPPORTED
+    else:
+        refusal = REFUSAL_CHECKOUT_INVALID
+    sys.stdout.buffer.write(refusal_envelope(refusal, str(error)))
+    sys.stdout.buffer.flush()
+    hold_output()
+
+
+def check_checkout(prompt: str, cwd: str) -> str:
+    """Checks the review checkout and returns its HEAD."""
+    require_base_checkout(prompt)
+    checkout_sha = verify_base_checkout(prompt, cwd)
+    verify_no_project_config(cwd)
+    return checkout_sha
+
+
+def main() -> NoReturn:
+    # Pohunek's runtime version probe runs the profile program with a bare
+    # --version and without the profile args, so answer it for agy.
+    if sys.argv[1:] == ["--version"]:
+        exec_version_probe()
+    if len(sys.argv) < 3:
+        fail("expected agy executable and maximum input size")
+
+    try:
+        agy_binary = read_agy_binary(sidecar_path())
+    except InputFrameError as error:
+        fail(str(error))
+    if sys.argv[1] != agy_binary:
+        fail("agy executable argument differs from the agy path file")
+    try:
+        maximum_bytes = int(sys.argv[2])
+    except ValueError:
+        fail("maximum input size must be an integer")
+    if maximum_bytes <= 0:
+        fail("maximum input size must be positive")
+    try:
+        profile_arguments = parse_profile_arguments(sys.argv[3:])
+    except InputFrameError as error:
+        fail(str(error))
+
+    if not sys.stdin.isatty():
+        fail("stdin must be a Pohunek-managed PTY")
+
+    descriptor = sys.stdin.fileno()
+    original_attributes = termios.tcgetattr(descriptor)
+    try:
+        tty.setraw(descriptor)
+        raw_prompt = read_framed_prompt(sys.stdin.buffer, maximum_bytes)
+        prompt, json_schema = parse_request(raw_prompt, maximum_bytes)
+    except InputFrameError as error:
+        fail(str(error))
+    finally:
+        termios.tcsetattr(descriptor, termios.TCSANOW, original_attributes)
+
+    environment = agy_environment(dict(os.environ))
+    cwd = os.getcwd()
+    try:
+        checkout_sha = check_checkout(prompt, cwd)
+        verify_agy_version(agy_binary, environment)
+        prompt_text = prompt_with_diff(prompt, read_change_diff(prompt, cwd))
+    except InputFrameError as error:
+        refuse(error)
+
+    completed = subprocess.run(
+        agy_arguments(agy_binary, profile_arguments, json_schema),
+        input=stream_input(prompt_text),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=environment,
+        check=False,
+    )
+    try:
+        try:
+            after_sha = check_checkout(prompt, cwd)
+        except ProjectConfigError as error:
+            # The run left it, so it is not the repository's configuration: a retry is fine.
+            raise InputFrameError("the agy run left project configuration in the checkout") from error
+        if after_sha != checkout_sha:
+            raise InputFrameError("review checkout HEAD changed during the review")
+    except InputFrameError as error:
+        refuse(error)
+    sys.stdout.buffer.write(
+        result_envelope(
+            completed.returncode, final_envelope(completed.stdout), completed.stderr, CHECKOUT_BASE
+        )
+    )
+    sys.stdout.buffer.flush()
+    hold_output()
+
+
+if __name__ == "__main__":
+    main()

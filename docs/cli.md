@@ -127,7 +127,7 @@ On success it prints:
 ### `autoreview profiles install`
 
 ```
-autoreview profiles install --host <HOST> --agent claude|codex --name <NAME> \
+autoreview profiles install --host <HOST> --agent claude|agy|codex --name <NAME> \
   --model <MODEL> --effort <EFFORT> --agent-binary <PATH> --maximum-input-bytes <BYTES> \
   [--maximum-result-bytes <BYTES> --maximum-retention-seconds <SECONDS>] \
   --pohunek-timeout-seconds <SECONDS> [--replace]
@@ -143,12 +143,15 @@ default:
   It is local when `pohunek host governance inspect <HOST> --json` reports the
   `host_id` of `pohunek host governance inspect local --json`; `local` itself is
   accepted. pohunek has no command that writes a profile on another host.
-- `--agent`: `claude` for `claude-structured` reviewers, `codex` for
+- `--agent`: `claude` for `claude-structured` reviewers, `agy` for
+  `agy-structured` reviewers (Gemini through the Antigravity CLI), `codex` for
   `codex-envelope` reviewers.
 - `--name`: the profile name, as `reviewers.<id>.agent_profile` names it.
-- `--model`: the model of the review run, `[A-Za-z0-9][A-Za-z0-9._-]*`.
-- `--effort`: `low`, `medium`, `high`, `xhigh` or, for Claude only, `max`.
-- `--agent-binary`: the absolute path of the Claude Code or Codex executable.
+- `--model`: the model of the review run, `[A-Za-z0-9][A-Za-z0-9._-]*`. For
+  `agy` the name may also hold spaces and parentheses, as `agy models` lists it
+  (`[A-Za-z0-9][A-Za-z0-9 ._()-]*`, at most 100 characters).
+- `--effort`: `low`, `medium`, `high`, `xhigh` or, for Claude and agy only, `max`.
+- `--agent-binary`: the absolute path of the Claude Code, agy or Codex executable.
   It must be a regular file that the user running the command may execute,
   after links are followed, and must not contain a control character. The
   execute check is the same `access(X_OK)` that the adapter makes, so owner,
@@ -176,8 +179,8 @@ default:
   the configuration.
 - `--replace`: overwrite a file of that name that this command did not write.
 
-A Codex flag with `--agent claude`, or a missing one with `--agent codex`, is
-`command_invalid`.
+A Codex flag with `--agent claude` or `--agent agy`, or a missing one with
+`--agent codex`, is `command_invalid`.
 
 It calls the `pohunek` found on `PATH` for the host check, once when `--host`
 is `local` and twice otherwise, and once for `pohunek plugin list --json`. Each
@@ -202,9 +205,9 @@ the agents directory:
 
 | File | Mode | Content |
 |---|---|---|
-| `<data>/autoreview/adapters/<NAME>/claude-adapter` or `codex-adapter` | 0700 | The adapter of `adapters/claude/` or `adapters/codex/`, embedded in this binary |
-| `<data>/autoreview/adapters/<NAME>/claude-adapter.claude-binary` or `codex-adapter.codex-binary` | 0600 | The `--agent-binary` path, which the adapter reads |
-| `<config>/pohunek/agents/manifests/<NAME>.toml` (Claude only) | 0600 | An empty detection manifest, because the adapter renders no prompt box |
+| `<data>/autoreview/adapters/<NAME>/claude-adapter`, `agy-adapter` or `codex-adapter` | 0700 | The adapter of `adapters/claude/`, `adapters/agy/` or `adapters/codex/`, embedded in this binary |
+| `<data>/autoreview/adapters/<NAME>/claude-adapter.claude-binary`, `agy-adapter.agy-binary` or `codex-adapter.codex-binary` | 0600 | The `--agent-binary` path, which the adapter reads |
+| `<config>/pohunek/agents/manifests/<NAME>.toml` (Claude and agy only) | 0600 | An empty detection manifest, because the adapter renders no prompt box |
 | `<config>/pohunek/agents/<NAME>.toml` | 0600 | The profile, written last |
 
 The profile is the one that the adapter's `render_profile.py` writes from a
@@ -1019,6 +1022,9 @@ repository in `error`. Without `--host`, a skipped host or repository keeps exit
 | `pohunek_session_cleanup_failed` | A session could not be removed, see `cleanup_manual` |
 | `review_output_timeout`, `review_output_incomplete`, `review_output_invalid`, `review_output_too_large`, `review_result_invalid`, `review_nonce_mismatch`, `review_wrapper_invalid` | A reviewer did not return a usable result in time, or its output was too large |
 | `claude_result_invalid`, `claude_result_mismatch` | Claude Code's result message was unusable, or its prose disagreed with its structured output; not retried |
+| `agy_result_invalid` | The JSON output of an agy run was not a finished structured run (status other than `SUCCESS`, no `structured_output`, a `response` that disagrees with it, or a repeated key); the reviewer gets a fresh session |
+| `review_diff_too_large` | The change of the pull request is over the 262144 bytes of diff that the agy adapter puts into the request; the adapter refuses it rather than show the reviewer part of it. Not retried. Review the pull request with a Claude or Codex reviewer, or split the change |
+| `review_project_config_refused` | The agy adapter refused a review whose checkout holds agy hooks, MCP servers or plugins (`.agents/hooks.json`, `.agents/mcp_config.json`, `.agents/plugins/` and the like); not retried. Remove the entry from the base branch, or review the repository with another reviewer |
 | `reviewer_usage_limited` | Claude Code ended a reviewer run on the rate or usage limit of its model account (a result message with `api_error_status` 429); the reviewer is not run again inside the review, the scheduler tries the review again after each delay of `schedule.usage_limit_retry_delays_seconds` without spending `schedule.retry_delays_seconds`, then stops with a `review_stopped` notice |
 | `review_head_unavailable` | A reviewer on a base checkout stopped because the pull request head commit is not in the review host's repository; with pohunek 0.43.0 or later (CLI and daemon) the session start fetches it, so this code means the capability read failed (log `head fetch capability unknown, starting without the fetch`): `retry`; with an older pohunek fetch it there, then `retry` |
 | `review_head_skills_refused` | The Codex adapter refused a `checkout: head` review whose repository skills (`.agents/skills/`, `.codex/skills/`) differ from the trusted base; not retried. Review the pull request on a `checkout: base` pipeline, or have a maintainer review the skill change |
@@ -1027,7 +1033,7 @@ repository in `error`. Without `--host`, a skipped host or repository keeps exit
 | `review_host_hook_required` | pohunek refused a `checkout: head` session because its `[hooks] required` lists an event that has no host script, which only the skipped repository hooks could run; not retried |
 | `pohunek_head_fetch_failed`, `pohunek_head_fetch_ref_missing` | The session start could not fetch the pull request head (pohunek 0.43.0 or later); a failed fetch is retried, a missing `origin` or `refs/pull/<n>/head` is not |
 | `pohunek_head_fetch_mismatch` | The session start fetched `refs/pull/<n>/head` at another commit than the trusted head SHA; the head starts again after the debounce, once for each entry in `schedule.retry_delays_seconds`, then stops with a `review_stopped` notice that names the expected and the fetched commit |
-| `review_adapter_outdated` | A Codex report has no `prior_findings` or a finding without `blocking`, or a Claude result names no checked checkout or another one, or is in mode `text` (an adapter of 0.3.0 or earlier answers every request so); the profile runs an older adapter than `adapters/codex/` or `adapters/claude/`; run `profiles install` for it |
+| `review_adapter_outdated` | A Codex report has no `prior_findings` or a finding without `blocking`, or a Claude result names no checked checkout or another one, or is in mode `text` (an adapter of 0.3.0 or earlier answers every request so); the profile runs an older adapter than `adapters/codex/` or `adapters/claude/`; run `profiles install` for it. An agy profile gets it when the agy CLI on the host is older than 1.5.13 or its version cannot be read; update agy |
 | `github_search_limit_exceeded` | A search returned more than `schedule.poll_limit`; narrow the rules or raise the limit |
 | `github_request_failed`, `github_request_rejected` | GitHub did not answer or failed the request (`github_request_failed`, retried), or rejected it as invalid with HTTP 422 (`github_request_rejected`, not retried); HTTP 401 is `credential_invalid` |
 | `matrix_unavailable`, `matrix_request_rejected` | The Matrix homeserver did not accept a message |
