@@ -449,8 +449,9 @@ more than 262144 bytes is refused with the refusal `diff_too_large`, which is
 `review_diff_too_large` and is not retried, because a reviewer that saw only
 part of the change could approve the rest. The incremental range is used only
 when it holds the pull request's own later changes. When the previous head is
-not in the checkout, or the base branch was merged into the pull request since
-then (the merge base of the base and the head moved), or the incremental diff
+not in the checkout, or is not an ancestor of the head (the history was
+rewritten, for example by a force push), or the base branch was merged into the
+pull request since then (the merge base of the base and the head moved), or the incremental diff
 is over the limit, the adapter shows the whole change from the base instead and
 leads the diff with an adapter note. Only a whole change over the limit is
 refused. A base that is not in the checkout is refused with `head_unavailable`,

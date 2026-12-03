@@ -502,6 +502,24 @@ class CheckoutTests(unittest.TestCase):
         self.assertIn("+second line", diff)
         self.assertNotIn("+changed line", diff)
 
+    def test_an_incremental_range_after_rewritten_history_shows_the_whole_change(self) -> None:
+        later = self.root / "later"
+        self.git(self.root, "clone", "--quiet", str(self.root / "origin.git"), str(later))
+        self.git(later, "checkout", "--quiet", "--detach", self.base_sha)
+        (later / "change.txt").write_text("rewritten line\n", encoding="utf-8")
+        self.git(later, "add", "change.txt")
+        rewritten = self.commit(later, "rewritten pull request")
+        self.git(later, "push", "--quiet", "origin", f"+{rewritten}:refs/pull/9/head")
+        self.git(self.checkout, "fetch", "--quiet", "origin", "+refs/pull/9/head:refs/pr")
+        prompt = self.with_diff_base(self.head_sha).replace(
+            f"- Trusted head SHA: {self.head_sha}", f"- Trusted head SHA: {rewritten}"
+        )
+
+        diff = wrapper.read_change_diff(prompt, str(self.checkout))
+
+        self.assertTrue(diff.startswith(wrapper.FULL_DIFF_NOTE))
+        self.assertIn("+rewritten line", diff)
+
     def test_an_incremental_range_with_a_merged_in_base_update_shows_the_whole_change(self) -> None:
         later = self.root / "later"
         self.git(self.root, "clone", "--quiet", str(self.root / "origin.git"), str(later))

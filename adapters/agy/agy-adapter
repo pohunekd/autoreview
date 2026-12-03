@@ -361,11 +361,12 @@ def merge_base(first: str, second: str, cwd: str) -> str | None:
 def incremental_range_usable(diff_base: str, base: str, head: str, cwd: str) -> bool:
     """Tells whether `diff_base...head` holds only the pull request's own later changes.
 
-    The range is not usable when the previous head is missing from the checkout or when the
+    The range is not usable when the previous head is missing from the checkout, is not an
+    ancestor of the head (the history was rewritten, so the range would hide changes) or when the
     base branch was merged into the pull request since then: that diff would carry the base
     branch's changes as part of the change.
     """
-    if not commit_available(diff_base, cwd):
+    if not commit_available(diff_base, cwd) or not is_ancestor(diff_base, head, cwd):
         return False
     previous = merge_base(base, diff_base, cwd)
     return previous is not None and previous == merge_base(base, head, cwd)
