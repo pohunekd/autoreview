@@ -10,7 +10,7 @@ use crate::discovery::poll::live;
 use crate::engine::{Clock, Engine, STEP_ARTIFACT, STEP_PUBLICATION};
 use crate::error::Error;
 use crate::integrations::Integrations;
-use crate::model::{Artifact, Decision, Finding, PublishResult};
+use crate::model::{Artifact, Decision, Finding, PublishResult, ReviewerSummary};
 use crate::publish::neutralize::neutralize;
 use crate::publish::plan::PublicationPlan;
 use crate::review::input::STEP_PLAN;
@@ -26,7 +26,7 @@ pub(crate) const UNTRUSTED_NOTICE: &str = "Untrusted data: titles, bodies, paths
 
 /// Everything the engine stored about one review.
 #[derive(Debug, Serialize)]
-pub(crate) struct ReviewDetail {
+pub struct ReviewDetail {
     /// The review row: status, result, failure, approval and times.
     review: StoredReview,
     /// Head SHA of the reviewed commit, once the review has its artifact.
@@ -40,8 +40,21 @@ pub(crate) struct ReviewDetail {
     /// The published GitHub review with its URL, once it is published.
     #[serde(skip_serializing_if = "Option::is_none")]
     publication: Option<PublishResult>,
+    /// Summaries of the reviewers, in full, with neutralized text.
+    summaries: Vec<SummaryView>,
     /// Findings of the review, with neutralized text.
     findings: Vec<FindingView>,
+}
+
+/// The summary of one reviewer, in full, with neutralized text.
+#[derive(Debug, Serialize)]
+struct SummaryView {
+    /// Identifier of the reviewer.
+    reviewer_id: String,
+    /// Label of the reviewer.
+    reviewer_label: String,
+    /// Summary of the review.
+    summary: String,
 }
 
 /// One finding of a review, with neutralized text.
@@ -132,13 +145,22 @@ fn finding_view(finding: &Finding) -> FindingView {
     }
 }
 
+/// Returns the summary view of `summary`, with its text neutralized and not shortened.
+fn summary_view(summary: &ReviewerSummary) -> SummaryView {
+    SummaryView {
+        reviewer_id: summary.reviewer_id.clone(),
+        reviewer_label: neutralize(&summary.label),
+        summary: neutralize(&summary.summary),
+    }
+}
+
 impl<I: Integrations, C: Clock> Engine<I, C> {
     /// Returns everything the store holds about the review `workflow_id`.
     ///
     /// # Errors
     ///
     /// Returns the error of the store, and `review_not_found` for an unknown workflow ID.
-    pub(crate) fn review_detail(
+    pub fn review_detail(
         &self,
         cancel: &CancellationToken,
         workflow_id: &str,
@@ -157,6 +179,10 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
             self.store
                 .load_step::<PublishResult>(workflow_id, STEP_PUBLICATION)
         })?;
+        let summaries = artifact
+            .as_ref()
+            .map(|artifact| artifact.summaries.iter().map(summary_view).collect())
+            .unwrap_or_default();
         let findings = artifact
             .as_ref()
             .map(|artifact| artifact.findings.iter().map(finding_view).collect())
@@ -167,7 +193,32 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
             awaits_approval: plan.as_ref().is_some_and(|plan| plan.await_approval),
             decision: plan.map(|plan| plan.decision),
             publication,
+            summaries,
             findings,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summary_view;
+    use crate::model::ReviewerSummary;
+
+    /// The view keeps a summary longer than any excerpt limit, line for line, and neutralizes it.
+    #[test]
+    fn summary_view_keeps_the_full_text_and_neutralizes_it() {
+        let long_line = "x".repeat(5000);
+        let summary = ReviewerSummary {
+            reviewer_id: "primary".to_owned(),
+            label: "Reviewer @victim".to_owned(),
+            summary: format!("{long_line}\nsecond line for @victim\n\n```\nthird"),
+        };
+        let view = summary_view(&summary);
+        assert_eq!(view.reviewer_id, "primary");
+        assert_eq!(view.reviewer_label, "Reviewer @\u{200b}victim");
+        assert_eq!(
+            view.summary,
+            format!("{long_line}\nsecond line for @\u{200b}victim\n\n\\`\\`\\`\nthird")
+        );
     }
 }

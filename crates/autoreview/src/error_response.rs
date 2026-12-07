@@ -24,7 +24,7 @@ const DISCOVERY_BUSY: &str = "discovery_busy";
 /// Commands and arguments that the message of `command_invalid` lists.
 const USAGE: &str = "usage: autoreview [--config PATH] [--env-file PATH] serve | mcp | \
 validate [--check-credentials] | poll | retry|resolve|approve --repository OWNER/REPO NUMBER \
-HEAD | review --repository OWNER/REPO NUMBER | reviews [LIMIT] | stats [--since DATE \
+HEAD | review --repository OWNER/REPO NUMBER | review-detail WORKFLOW_ID | reviews [LIMIT] | stats [--since DATE \
 [--until DATE]] [--json] | report --since DATE [--until DATE] [--repo OWNER/REPO] \
 [--pipeline NAME] [--json] | findings list --repo OWNER/REPO --since DATE | candidates | \
 awaiting | review-queue | backup-db PATH | \
