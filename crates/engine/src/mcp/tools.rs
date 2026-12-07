@@ -82,7 +82,7 @@ const TOOLS: [ToolSpec; 9] = [
     ToolSpec {
         name: "review_detail",
         scope: Scope::Read,
-        description: "Shows one review by workflow ID: findings, decision and publication URL.",
+        description: "Shows one review by workflow ID: reviewer summaries, findings, decision and publication URL.",
     },
     ToolSpec {
         name: "list_awaiting",

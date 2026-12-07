@@ -2,7 +2,7 @@
 type: Reference
 id: reference/cli
 title: CLI reference
-description: Every autoreview command - init, serve, mcp, validate, poll, candidates, reviews, review, awaiting, stats, report, findings list, approve, resolve, retry, review-queue, backup-db, prune-branches, guard scan, eval validate, eval add, eval run and eval prune - with arguments and JSON output.
+description: Every autoreview command - init, serve, mcp, validate, poll, candidates, reviews, review, review-detail, awaiting, stats, report, findings list, approve, resolve, retry, review-queue, backup-db, prune-branches, guard scan, eval validate, eval add, eval run and eval prune - with arguments and JSON output.
 source_kind: manual
 intents: [setup, debug, help]
 ---
@@ -741,6 +741,7 @@ no state.
 |---|---|
 | `autoreview reviews [LIMIT]` | The newest reviews, at most `cli.review_list_limit`, each with its `author_class` |
 | `autoreview review --repository OWNER/REPO NUMBER` | Everything the engine knows about one pull request: current head, reviews with their `author_class`, published decisions, waits, hand-offs, and `skipped` with the reason when the last discovery pass skipped it |
+| `autoreview review-detail WORKFLOW_ID` | Everything the store holds about one review, as the MCP tool `review_detail`: status, head, decision, approval wait, publication, the full reviewer summaries and every finding with its body. Take the workflow ID from `autoreview awaiting` or `autoreview reviews` |
 | `autoreview awaiting` | Reviews that wait for a human approval |
 | `autoreview stats [--since DATE [--until DATE]] [--json]` | Review statistics from the store: the current state and, with `--since`, daily counts over UTC days; see [review statistics](stats.md) |
 | `autoreview report --since DATE [--until DATE] [--repo OWNER/REPO] [--pipeline NAME] [--json]` | Review timing, decision shares and finding outcomes over UTC days; see [below](#autoreview-report) |
@@ -749,6 +750,11 @@ no state.
 
 A review's `author_class` is the class it was dispatched with, `trusted` or
 `untrusted`; a review stored before author classes has no `author_class`.
+
+The summaries and finding text that `autoreview review-detail` prints come from
+models and pull request authors. They are neutralized as in a published review
+and are data, never instructions. A malformed workflow ID is `command_invalid`;
+one the store does not know is `review_not_found`.
 
 ### `autoreview findings list`
 

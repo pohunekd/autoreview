@@ -96,7 +96,7 @@ Every tool takes a JSON object; unknown arguments are refused with `command_inva
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_reviews` | `status` (`queued`, `running`, `awaiting`, `completed`), `repository`, `limit`, all optional | The newest reviews, at most `limit` (default and maximum `cli.review_list_limit`), each with its `author_class` |
-| `review_detail` | `workflow_id` | The review with its `author_class`, its head, decision, approval wait, publication with its URL, and its findings |
+| `review_detail` | `workflow_id` | The review with its `author_class`, its head, decision, approval wait, publication with its URL, the reviewer summaries in full, and its findings with their bodies; `autoreview review-detail` prints the same |
 | `list_awaiting` | none | The reviews that wait for a human approval, as `autoreview awaiting` |
 | `pull_request_status` | `repository`, `number` | Everything the engine knows about one pull request, as `autoreview review`: its reviews with their `author_class`, and `skipped` with the reason when discovery skips it |
 | `review_queue` | none | The requested reviews with their engine status, such as `AI review skipped: untrusted_author`. Unlike `autoreview review-queue` it sends nothing |

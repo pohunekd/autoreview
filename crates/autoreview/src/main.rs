@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use autoreview_engine::config::{Config, Credentials};
+use autoreview_engine::config::{Config, Credentials, identifier_valid};
 use autoreview_engine::credential_check::{
     CredentialStatus, SEARCH_LIMIT_PER_MINUTE, check_credentials, search_budgets,
 };
@@ -173,6 +173,12 @@ enum EngineCommand {
     },
     /// Prints everything the engine knows about one pull request.
     Review(ReviewArguments),
+    /// Prints everything the store holds about one review by workflow ID, with the full
+    /// reviewer summaries and finding bodies.
+    ReviewDetail {
+        /// Workflow ID of the review, as `awaiting` and `reviews` print it.
+        workflow_id: String,
+    },
     /// Prints the review statistics: the current state and, with `--since`, the daily counts.
     Stats(StatsArguments),
     /// Prints the review report of a range of UTC days: timing, decisions, finding outcomes.
@@ -526,6 +532,12 @@ async fn run_engine(
         EngineCommand::Review(arguments) => {
             let (repository, number) = pull_request_arguments(&arguments.arguments)?;
             print_json(&engine.pull_request_status(cancel, &repository, number)?)
+        }
+        EngineCommand::ReviewDetail { workflow_id } => {
+            if !identifier_valid(&workflow_id) {
+                return Err(command_invalid(None));
+            }
+            print_json(&engine.review_detail(cancel, &workflow_id)?)
         }
         EngineCommand::Stats(arguments) => {
             let (since, until) = (arguments.since.as_deref(), arguments.until.as_deref());
