@@ -3,6 +3,20 @@
 Release notes of autoreview, newest first. Unreleased changes are fragments
 under `changelog.d/`; `scripts/changelog fold` moves them here.
 
+## 0.11.0 - 2026-12-08
+
+### Added
+
+- The MCP tool `review_detail` returns the reviewer summaries in full, and the new command `autoreview review-detail WORKFLOW_ID` prints the same review detail, so the text of a waiting review can be read without the store. ([#596](https://github.com/pohunekd/autoreview/issues/596))
+
+### Changed
+
+- The MCP endpoint answers a request body that is not a valid JSON-RPC message with HTTP 400 and a JSON-RPC error object instead of HTTP 415, and answers `prompts/list`, `resources/list` and `resources/templates/list` with the JSON-RPC error -32601 (method not found) instead of an empty list, because the server advertises only tools. ([#600](https://github.com/pohunekd/autoreview/issues/600))
+
+### Security
+
+- The JSON library is updated to a release that fixes a stack overflow when parsing deeply nested untrusted input and a skipped validation of raw JSON values. ([#598](https://github.com/pohunekd/autoreview/issues/598))
+
 ## 0.10.0 - 2026-12-03
 
 ### Added
