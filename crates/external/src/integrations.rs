@@ -223,7 +223,7 @@ impl Integrations for External {
     ) -> Result<Option<SessionIdentity>, Error> {
         match sessions::find_session(&self.config, cancel, request).await? {
             sessions::Lookup::Absent => Ok(None),
-            sessions::Lookup::Owned(identity) | sessions::Lookup::Unhealthy(identity, _) => {
+            sessions::Lookup::Owned(identity, _) | sessions::Lookup::Unhealthy(identity, _) => {
                 Ok(Some(identity))
             }
         }

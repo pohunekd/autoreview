@@ -66,6 +66,51 @@ impl SessionLoss {
     }
 }
 
+/// Diagnostic of a session warning whose kind is not a pohunek code.
+const UNCLASSIFIED_SESSION_WARNING: &str = "unclassified_session_warning";
+
+/// A warning that pohunek attached to a reviewer session.
+///
+/// `kind` is kept only when it matches `^[a-z][a-z0-9_]{0,63}$`, else
+/// `unclassified_session_warning`; `message` must already be bounded and neutralized by the
+/// caller. Only the kind is in the `Display` text, so `diagnostic` never stringifies the message.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("session warning: {kind}")]
+pub struct SessionWarning {
+    /// The warning kind, or `unclassified_session_warning`.
+    kind: String,
+    /// The bounded, neutralized warning message.
+    message: String,
+}
+
+impl SessionWarning {
+    /// Returns the warning of `kind` with the already neutralized `message`.
+    #[must_use]
+    pub fn new(kind: &str, message: String) -> Self {
+        let kind = if is_loss_code(kind) {
+            kind
+        } else {
+            UNCLASSIFIED_SESSION_WARNING
+        };
+        Self {
+            kind: kind.to_owned(),
+            message,
+        }
+    }
+
+    /// Returns the checked kind of the warning.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    /// Returns the bounded, neutralized message of the warning.
+    #[must_use]
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
 /// Reports whether `text` matches `^[a-z][a-z0-9_]{0,63}$`, the form of a pohunek code.
 fn is_loss_code(text: &str) -> bool {
     let bytes = text.as_bytes();
@@ -82,13 +127,13 @@ fn is_loss_code(text: &str) -> bool {
 /// Classifies an error into an allowlisted diagnostic code that is safe to log.
 ///
 /// Raw CLI errors can contain tokens, prompt contents and authenticated URLs, so
-/// only the code leaves this function. `None` yields `unavailable`. A [`SessionLoss`] in the
-/// source chain yields its checked pohunek code.
+/// only the code leaves this function. `None` yields `unavailable`. A [`SessionLoss`] or a
+/// [`SessionWarning`] in the source chain yields its checked pohunek code.
 pub fn diagnostic<'a>(err: Option<&'a (dyn StdError + Send + Sync + 'static)>) -> &'a str {
     let Some(err) = err else {
         return "unavailable";
     };
-    if let Some(code) = session_loss(err) {
+    if let Some(code) = session_loss(err).or_else(|| session_warning(err)) {
         return code;
     }
     classify(&err.to_string())
@@ -96,14 +141,15 @@ pub fn diagnostic<'a>(err: Option<&'a (dyn StdError + Send + Sync + 'static)>) -
 
 /// Classifies a failed session start into a diagnostic code that is safe to log.
 ///
-/// A [`SessionLoss`] in the source chain wins, then `code`, the error code pohunek reported,
-/// when it matches `^[a-z][a-z0-9_]{0,63}$`; otherwise the result of [`diagnostic`] for `err`.
+/// A [`SessionLoss`] or a [`SessionWarning`] in the source chain wins, then `code`, the error
+/// code pohunek reported, when it matches `^[a-z][a-z0-9_]{0,63}$`; otherwise the result of
+/// [`diagnostic`] for `err`.
 pub fn start_diagnostic<'a>(
     code: Option<&'a str>,
     err: Option<&'a (dyn StdError + Send + Sync + 'static)>,
 ) -> &'a str {
-    if let Some(loss) = err.and_then(|err| session_loss(err)) {
-        return loss;
+    if let Some(found) = err.and_then(|err| session_loss(err).or_else(|| session_warning(err))) {
+        return found;
     }
     match code {
         Some(code) if is_loss_code(code) => code,
@@ -116,6 +162,13 @@ fn session_loss<'a>(err: &'a (dyn StdError + 'static)) -> Option<&'a str> {
     std::iter::successors(Some(err), |&error| error.source())
         .find_map(|error| error.downcast_ref::<SessionLoss>())
         .map(SessionLoss::code)
+}
+
+/// Returns the kind of the first [`SessionWarning`] in the source chain of `err`.
+fn session_warning<'a>(err: &'a (dyn StdError + 'static)) -> Option<&'a str> {
+    std::iter::successors(Some(err), |&error| error.source())
+        .find_map(|error| error.downcast_ref::<SessionWarning>())
+        .map(SessionWarning::kind)
 }
 
 /// Maps an error message to the code of its first matching entry in `DIAGNOSTIC_CODES`.
@@ -203,7 +256,7 @@ pub fn failure_explanation(code: &str) -> &'static str {
             "At each of the latest starts of the review that a usage limit did not end, `refs/pull/<n>/head` fetched on the review host was at another commit than the head GitHub reports for the pull request, so GitHub did not update the ref. Check the pull request on GitHub, then retry this PR or push a new commit."
         }
         "pohunek_session_warning" => {
-            "The reviewer session reported a warning other than a failed base fetch, for example an existing branch checked out instead of the review base, or a failed setup script or hook. The session was removed; check the project's setup scripts and hooks and stale branches under `session.branch_prefix` on the review host before retrying."
+            "The reviewer session reported a warning that autoreview does not accept, for example an existing branch checked out instead of the review base, or a failed setup script. The service log names the warning kind and message. The session was removed and the review is not retried automatically; check the project's setup scripts and stale branches under `session.branch_prefix` on the review host, then retry this PR. A `hook` warning, which means installed agent hook scripts are still registered, does not fail a review; clear it with `pohunek integration status --agent <agent>` and `pohunek integration uninstall --agent <agent>` on the review host."
         }
         "pohunek_base_fetch_failed" => {
             "Git could not fetch the review base branch on the review host. Check the Pohunek session fetch warning and GitHub access; the retained error does not identify a more specific cause."

@@ -1024,7 +1024,8 @@ repository in `error`. Without `--host`, a skipped host or repository keeps exit
 | `pohunek_version_invalid`, `pohunek_version_unsupported` | `pohunek --version` of `pohunek.bin` failed or printed no `pohunek X.Y.Z`, or the release is outside the supported range, see [`validate`](#autoreview-validate) |
 | `host_state_ineligible` | Only a host that a `pohunek.host_state` rule held back has the repository; the review waits for a review host |
 | `pohunek_session_lost` | The review host lost the session's worker while the session started; retried on a fresh branch. A leftover session that cannot be removed raises `cleanup_manual`, see [stale sessions](knowledge/runbooks/stale-sessions-and-branches.md#when-a-session-cannot-be-removed) |
-| `pohunek_base_fetch_ref_locked`, `pohunek_session_warning` | The session start hit a locked base fetch or reported a warning; retried on a fresh branch |
+| `pohunek_base_fetch_ref_locked` | The session start hit a locked base fetch; retried on a fresh branch |
+| `pohunek_session_warning` | The session reported a warning of a kind other than `fetch` and `hook`; not retried. The service log names the warning kind and message. A `hook` warning, reported while installed agent hook scripts are still registered, does not fail a review and persists until `pohunek integration uninstall --agent <agent>` removes the scripts on the review host; `pohunek integration status --agent <agent>` shows them |
 | `pohunek_session_cleanup_failed` | A session could not be removed, see `cleanup_manual` |
 | `review_output_timeout`, `review_output_incomplete`, `review_output_invalid`, `review_output_too_large`, `review_result_invalid`, `review_nonce_mismatch`, `review_wrapper_invalid` | A reviewer did not return a usable result in time, or its output was too large |
 | `claude_result_invalid`, `claude_result_mismatch` | Claude Code's result message was unusable, or its prose disagreed with its structured output; not retried |
