@@ -40,6 +40,8 @@ pub use error::{BoxError, Error, WORKFLOW_FAILED, error_code, is_permanent, pohu
 #[doc(inline)]
 pub use mcp::results::ReviewDetail;
 #[doc(inline)]
+pub use protocol::reason::leading_reason;
+#[doc(inline)]
 pub use protocol::request::go_json;
 #[doc(inline)]
 pub use review::guard::guard_outcome;

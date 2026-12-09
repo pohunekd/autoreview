@@ -47,7 +47,7 @@ const LINE_SEPARATORS: [char; 2] = ['\u{2028}', '\u{2029}'];
 ///
 /// The first `REASON_MAX_BYTES` bytes are decoded lossily and neutralized; the text is then
 /// cut to `REASON_MAX_BYTES` UTF-8 bytes at a character boundary, as the adapter cuts it.
-pub(crate) fn leading_reason(bytes: &[u8]) -> String {
+pub fn leading_reason(bytes: &[u8]) -> String {
     let cut = bytes.get(..REASON_MAX_BYTES).unwrap_or(bytes);
     let mut reason = neutralized(&go_utf8_lossy(cut));
     reason.truncate(reason.floor_char_boundary(REASON_MAX_BYTES));

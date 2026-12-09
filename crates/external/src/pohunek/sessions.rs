@@ -15,9 +15,11 @@ use autoreview_engine::integrations::{
     HOOK_REQUIRED_SKIPPED, REPO_HOOKS_UNSUPPORTED, SessionRequest,
 };
 use autoreview_engine::model::SessionIdentity;
-use autoreview_engine::{Error, error_code};
+use autoreview_engine::{Error, error_code, leading_reason};
 use autoreview_go_compat::{null_default, null_entries};
-use autoreview_schedule::diagnostic::{SessionLoss, fetch_failure, head_fetch_failure};
+use autoreview_schedule::diagnostic::{
+    SessionLoss, SessionWarning, fetch_failure, head_fetch_failure,
+};
 use autoreview_schedule::metadata::{WorkSession, metadata_args};
 use autoreview_schedule::scheduler::HEAD_FETCH_MISMATCH;
 use serde::{Deserialize, Serialize};
@@ -40,6 +42,11 @@ const SESSION_CLEANUP_FAILED: &str = "pohunek_session_cleanup_failed";
 
 /// Error code of a session start that failed for any reason but its head fetch.
 const SESSION_START_FAILED: &str = "pohunek_session_start_failed";
+
+/// Kind of the session warning that pohunek reports while installed agent hook scripts are still
+/// registered. The session runs without hook injection and autoreview reads the reviewer output
+/// from the session stream, so the warning does not make the session unusable.
+const HOOK_WARNING_KIND: &str = "hook";
 
 /// One session of `pohunek session list --json`.
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -80,7 +87,8 @@ autoreview_go_compat::object_only_serde!(PohunekSession);
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, remote = "Self")]
 pub(crate) struct PohunekWarning {
-    /// Kind of the warning; only `fetch` is a known kind.
+    /// Kind of the warning: `fetch` classifies a base fetch failure, `hook` is reported and
+    /// ignored, and every other kind rejects the session.
     #[serde(deserialize_with = "null_default::deserialize")]
     pub(crate) kind: String,
     /// Text of the warning.
@@ -121,8 +129,9 @@ autoreview_go_compat::object_only_serde!(PohunekRuntime);
 pub(crate) enum Lookup {
     /// No session of the request's name exists.
     Absent,
-    /// The session of the request's name is live, healthy and owned by the request.
-    Owned(SessionIdentity),
+    /// The session of the request's name is live, healthy and owned by the request; the second
+    /// field holds its `hook` warnings, which do not reject it.
+    Owned(SessionIdentity, Vec<SessionWarning>),
     /// The session of the request's name is owned but unhealthy, and the error says why.
     Unhealthy(SessionIdentity, Error),
 }
@@ -256,18 +265,45 @@ pub(crate) fn lookup_from_output(output: &str, request: &SessionRequest) -> Resu
             Error::workflow("session_identity_invalid", true, None),
         ));
     }
-    let Some((first, rest)) = session.warnings.split_first() else {
-        return Ok(Lookup::Owned(identity));
+    Ok(match warning_verdict(&session.warnings) {
+        WarningVerdict::Usable(hooks) => Lookup::Owned(identity, hooks),
+        WarningVerdict::Unexpected(warning) => Lookup::Unhealthy(
+            identity,
+            Error::workflow("pohunek_session_warning", true, Some(Box::new(warning))),
+        ),
+        WarningVerdict::Fetch(code, permanent) => {
+            Lookup::Unhealthy(identity, Error::workflow(code, permanent, None))
+        }
+    })
+}
+
+/// What the warnings of a session decide.
+#[derive(Debug, PartialEq, Eq)]
+enum WarningVerdict {
+    /// No warning rejects the session; the `hook` warnings to report.
+    Usable(Vec<SessionWarning>),
+    /// A warning that is neither `hook` nor a classified fetch failure.
+    Unexpected(SessionWarning),
+    /// Fetch failures: the failure code and whether it is permanent.
+    Fetch(&'static str, bool),
+}
+
+/// Returns what `warnings` decide about the session.
+///
+/// `hook` warnings are set aside first, so they never rank as the first fetch warning.
+fn warning_verdict(warnings: &[PohunekWarning]) -> WarningVerdict {
+    let (hooks, others): (Vec<&PohunekWarning>, Vec<&PohunekWarning>) = warnings
+        .iter()
+        .partition(|warning| warning.kind == HOOK_WARNING_KIND);
+    let Some((first, rest)) = others.split_first() else {
+        return WarningVerdict::Usable(hooks.into_iter().map(session_warning).collect());
     };
-    for warning in &session.warnings {
+    for warning in &others {
         if warning.kind != "fetch"
             || warning.message.trim().is_empty()
             || warning.detail.trim().is_empty()
         {
-            return Ok(Lookup::Unhealthy(
-                identity,
-                Error::workflow("pohunek_session_warning", true, None),
-            ));
+            return WarningVerdict::Unexpected(session_warning(warning));
         }
     }
     let (mut code, mut permanent) = fetch_failure(&first.detail);
@@ -278,10 +314,12 @@ pub(crate) fn lookup_from_output(output: &str, request: &SessionRequest) -> Resu
             permanent = next_permanent;
         }
     }
-    Ok(Lookup::Unhealthy(
-        identity,
-        Error::workflow(code, permanent, None),
-    ))
+    WarningVerdict::Fetch(code, permanent)
+}
+
+/// Returns `warning` with its message bounded and neutralized for a log line.
+fn session_warning(warning: &PohunekWarning) -> SessionWarning {
+    SessionWarning::new(&warning.kind, leading_reason(warning.message.as_bytes()))
 }
 
 /// Reports whether pohunek says that the worker runtime of `session` is lost.
@@ -319,9 +357,13 @@ where
     F: Future<Output = Result<(), Error>>,
 {
     match find_session(config, cancel, request).await {
-        Ok(Lookup::Owned(identity)) => return Ok(identity),
+        Ok(Lookup::Owned(identity, hooks)) => {
+            log_ignored_warnings(request, &hooks);
+            return Ok(identity);
+        }
         Ok(Lookup::Absent) => {}
         Ok(Lookup::Unhealthy(identity, cause)) => {
+            log_rejecting_warning(request, &cause);
             return Err(reject(remove, Some(identity), cause).await);
         }
         Err(cause) => return Err(reject(remove, None, cause).await),
@@ -351,8 +393,12 @@ where
     )
     .await;
     match find_session(config, &CancellationToken::new(), request).await {
-        Ok(Lookup::Owned(identity)) => return Ok(identity),
+        Ok(Lookup::Owned(identity, hooks)) => {
+            log_ignored_warnings(request, &hooks);
+            return Ok(identity);
+        }
         Ok(Lookup::Unhealthy(identity, cause)) => {
+            log_rejecting_warning(request, &cause);
             return Err(reject(remove, Some(identity), cause).await);
         }
         Err(cause) => return Err(cause),
@@ -379,6 +425,36 @@ where
             Err(Error::workflow(name, permanent, Some(cause)))
         }
         Ok(_) => Err(response_invalid()),
+    }
+}
+
+/// Logs each `hook` warning of an owned session that the review ignores.
+fn log_ignored_warnings(request: &SessionRequest, warnings: &[SessionWarning]) {
+    for warning in warnings {
+        tracing::warn!(
+            host = %request.route.host,
+            session = %request.name(),
+            warning_kind = %warning.kind(),
+            warning_message = %warning.message(),
+            "pohunek session warning ignored"
+        );
+    }
+}
+
+/// Logs the session warning, if any, that `cause` holds as the reason the session is rejected.
+fn log_rejecting_warning(request: &SessionRequest, cause: &Error) {
+    let warning = std::iter::successors(Some(cause as &(dyn StdError + 'static)), |&error| {
+        error.source()
+    })
+    .find_map(|error| error.downcast_ref::<SessionWarning>());
+    if let Some(warning) = warning {
+        tracing::warn!(
+            host = %request.route.host,
+            session = %request.name(),
+            warning_kind = %warning.kind(),
+            warning_message = %warning.message(),
+            "pohunek session warning rejects the session"
+        );
     }
 }
 
@@ -439,5 +515,34 @@ impl fmt::Display for JoinedError {
 impl StdError for JoinedError {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
         Some(&self.cause)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PohunekSession, SessionWarning, WarningVerdict, warning_verdict};
+    use crate::pohunek::decode_ok;
+    use autoreview_go_compat::null_entries;
+
+    #[test]
+    fn hook_warning_with_null_detail_does_not_reject_or_rank_as_fetch() {
+        let output = r#"{"ok":[{"id":"s-1","name":"review-1","warnings":[
+            {"kind":"hook","message":"the installed agent hook scripts are still registered","detail":null},
+            {"kind":"fetch","message":"base fetch failed","detail":"fatal: Could not resolve host: example.test"}
+        ]}]}"#;
+        let entries: Vec<Option<PohunekSession>> = decode_ok(output).expect("session list decodes");
+        let sessions = null_entries::zero_entries(entries);
+        let warnings = &sessions[0].warnings;
+        assert_eq!(
+            warning_verdict(&warnings[..1]),
+            WarningVerdict::Usable(vec![SessionWarning::new(
+                "hook",
+                "the installed agent hook scripts are still registered".to_owned()
+            )])
+        );
+        assert_eq!(
+            warning_verdict(warnings),
+            WarningVerdict::Fetch("pohunek_base_fetch_dns_failed", false)
+        );
     }
 }

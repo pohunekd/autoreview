@@ -61,7 +61,8 @@ one line.
 | `pohunek_session_start_failed` | Review host could not start the session | [Session start failures](#session-start-failures) |
 | `pohunek_session_lost` | The session worker was lost while the session started | [Review host checks](#review-host-checks) |
 | `pohunek_base_fetch_timeout`, `pohunek_base_fetch_authentication_failed` | Git on the review host could not fetch the base: no network, a hung SSH agent or a locked credential helper | [Review host checks](#review-host-checks) |
-| `pohunek_base_fetch_ref_locked`, `pohunek_session_warning` | Base fetch on a locked ref, or a session warning | [Session start failures](#session-start-failures) |
+| `pohunek_base_fetch_ref_locked` | Base fetch on a locked ref | [Session start failures](#session-start-failures) |
+| `pohunek_session_warning` | A session warning that autoreview does not accept | [Session start failures](#session-start-failures) |
 | `pohunek_request_failed`, `pohunek_request_timeout` | Review host did not answer | [Session start failures](#session-start-failures) |
 | `pohunek_version_invalid`, `pohunek_version_unsupported` | The `pohunek` CLI at `pohunek.bin` is missing, prints no release number, or its release is outside the supported range | Install a supported release, see [prerequisites](../../install.md#prerequisites) |
 | `review_output_timeout` | Reviewer did not finish within `session.timeout_seconds` | [Reviewer output](#reviewer-output) |
@@ -210,7 +211,7 @@ A route override pins one repository to one host. See
 |---|---|
 | `pohunek_session_start_failed` | The host could not start a session. Check that the agent profile exists on that host and that the runtime package is installed on that host. Each start attempt uses its own branch, so the engine retries up to `session.start_max_attempts`. For a Codex reviewer whose every start fails, see [Codex input not ready](#codex-input-not-ready). |
 | `pohunek_base_fetch_ref_locked` | The base fetch hit a locked ref (pohunek [#1437](https://github.com/zajca/pohunek/issues/1437)). The engine retries on a fresh `-startN` branch. Repeated failures: see [stale sessions and branches](stale-sessions-and-branches.md). |
-| `pohunek_session_warning` | The session reported a warning. The engine retries on a fresh branch. Read the warning on the review host before you change the policy. |
+| `pohunek_session_warning` | The session reported a warning of a kind other than `fetch` and `hook`. It is not retried. The log lines `pohunek session warning rejects the session` and `reviewer session start failed` carry the `warning_kind` and `warning_message`, and the `diagnostic` is the kind. Read the warning on the review host before you change the policy. A warning of kind `hook` does not fail a review; the service logs it as `pohunek session warning ignored`. It means installed agent hook scripts are still registered and persists until you run `pohunek integration status --agent <agent>` to see them and `pohunek integration uninstall --agent <agent>` to remove them on the review host. |
 | `pohunek_request_failed`, `pohunek_request_timeout` | The pohunek call failed or passed `pohunek.timeout_seconds`. A session start includes the base fetch, so 45 seconds is the recommended minimum. |
 | `pohunek_session_lost` | Pohunek reports the session's runtime as lost during the start. The log line `reviewer session start failed` names pohunek's loss cause as the `diagnostic`, for example `host_restarted`. The engine retries on a fresh branch. A leftover session that cannot be removed raises `cleanup_manual`, see [when a session cannot be removed](stale-sessions-and-branches.md#when-a-session-cannot-be-removed). Check the review host's resources and the pohunek journal, see [review host checks](#review-host-checks). |
 | `pohunek_base_fetch_timeout` | Git on the review host did not finish the base fetch within pohunek's Git timeout. The engine retries. Check the network, then the SSH agent and the credential helper, see [review host checks](#review-host-checks). |
@@ -219,8 +220,11 @@ A route override pins one repository to one host. See
 The log line `reviewer session start failed` carries the code above as
 `error_code` and the cause as `diagnostic`: the error code of pohunek's JSON
 error when it matches `^[a-z][a-z0-9_]{0,63}$`, the loss cause for
-`pohunek_session_lost`, otherwise an allowlisted class such as
-`unclassified_cli_failure`. Nothing else from pohunek's output is logged.
+`pohunek_session_lost`, the warning kind for `pohunek_session_warning`,
+otherwise an allowlisted class such as `unclassified_cli_failure`. The message
+of a session warning is logged on the separate `pohunek session warning ...`
+line, bounded to 512 bytes and neutralized. Nothing else from pohunek's output
+is logged.
 
 | Diagnostic | Cause and fix |
 |---|---|
