@@ -254,10 +254,23 @@ Scope: full
 
 The approval request adds the number of blocking findings, the number of notes,
 how to approve, and the time when the wait expires. It says that nothing has been
-posted to GitHub yet.
+posted to GitHub yet, and that without a reply nothing is published.
+One `Reason:` line per cause comes before the approval instruction. There are four
+kinds:
+
+- the rule has `on_clean: await`; the line names the rule by its `match` glob and
+  its trigger;
+- the pull request matched a human review signal of an approving rule; the line
+  names the rule and the matched label, path or deleted tests;
+- the verifier demoted blocking findings that the rule escalates; the line names
+  their ids and verdicts;
+- the text guard holds the approval of an approving rule; the line names the rule
+  and the guard codes.
+
 The summary of the first reviewer and the list of findings follow, with the finding id,
-severity, confidence, location and title. The list of notes comes after the
-approval instruction, so a cut message still shows what to do.
+severity, confidence, location and title. The reasons and the approval instruction
+come before the summary and the notes, so a cut message still shows why the review
+waits and what to do.
 
 A Review ID is enough to find the wait. `autoreview resolve` takes the repository,
 the pull request number and a head prefix of at least twelve characters, and it

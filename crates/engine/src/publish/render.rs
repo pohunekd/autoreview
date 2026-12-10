@@ -319,7 +319,7 @@ fn location(finding: &Finding) -> String {
 ///
 /// The delimiter is one backtick longer than the longest run in the text. A text that starts
 /// or ends with a backtick is padded with a space on both sides, which CommonMark strips.
-fn code_span(text: &str) -> String {
+pub(crate) fn code_span(text: &str) -> String {
     let text = &single_line(text);
     let mut longest = 0;
     let mut run = 0;

@@ -117,7 +117,7 @@ async fn the_base_review_rules_are_read_and_an_unusable_file_fails_the_review() 
     // REVIEW.md still waits for a person, so it cannot approve its own change to the rules.
     h.poll_until("the approval request of the fix", || {
         h.fake
-            .has_note(Level::Action, "human review signals: changes REVIEW.md.")
+            .has_note(Level::Action, "human review signals: changes REVIEW.md")
     })
     .await;
     assert_eq!(h.publications(), 1, "the review of the fix is held");

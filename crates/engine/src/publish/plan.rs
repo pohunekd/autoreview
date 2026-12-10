@@ -35,12 +35,68 @@ pub(crate) fn blocking_count(input: &ReviewInput, artifact: &Artifact) -> usize 
     blocking.len() + artifact.open_prior().len()
 }
 
+/// Why a clean review waits for the user, in the order the approval request shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AwaitReason {
+    /// The rule has `on_clean: await`; `handoff` is set when the author asked again after a
+    /// notes hand-off.
+    RuleAwaits { handoff: bool },
+    /// The pull request matched human review signals of an approving rule.
+    HumanReview,
+    /// The verifier demoted blocking findings that the rule escalates to the user.
+    VerifierEscalation,
+    /// The text guard holds the approval of an approving rule.
+    TextGuard,
+}
+
+/// Reports whether a clean review of notes goes to the author as a comment before anything else.
+fn hands_off_notes(input: &ReviewInput, artifact: &Artifact, own: bool) -> bool {
+    let (_, notes) = input.split_findings(&artifact.findings);
+    input.rule.on_notes == OnNotes::Comment
+        && !notes.is_empty()
+        && input.handoff.is_none()
+        && !own
+        && !input.pull_request.author_bot
+        && !input.author_class.untrusted()
+}
+
+/// Lists the reasons a clean review of `input` waits for the user; empty when it does not.
+///
+/// A review with blocking findings, an own pull request and a notes hand-off never wait.
+pub(crate) fn await_reasons(
+    input: &ReviewInput,
+    artifact: &Artifact,
+    login: &str,
+) -> Vec<AwaitReason> {
+    let own = input.pull_request.author == login;
+    let mut reasons = Vec::new();
+    if own || blocking_count(input, artifact) > 0 {
+        return reasons;
+    }
+    if input.rule.on_clean == OnClean::Approve {
+        if !artifact.human_review.is_empty() {
+            reasons.push(AwaitReason::HumanReview);
+        }
+        if escalates(input, artifact) {
+            reasons.push(AwaitReason::VerifierEscalation);
+        }
+        if artifact.guard.as_ref().is_some_and(GuardOutcome::holds) {
+            reasons.push(AwaitReason::TextGuard);
+        }
+    } else if input.rule.on_clean == OnClean::Await && !hands_off_notes(input, artifact, own) {
+        reasons.push(AwaitReason::RuleAwaits {
+            handoff: input.handoff.is_some(),
+        });
+    }
+    reasons
+}
+
 /// Decides the publication of a review by its blocking findings only.
 ///
 /// A review whose findings are all notes, and that leaves no prior finding open, is clean and
 /// follows the rule's clean outcome. A clean review that the rule would approve without the user
-/// waits for them when the verifier demoted findings the policy wants them to see, when the
-/// pull request matched a human review signal of the rule, or when its text guard holds it. A
+/// waits for them for the causes `await_reasons` names: demoted findings the policy wants them
+/// to see, a human review signal of the rule, or a text guard that holds it. A
 /// rule with on_notes comment hands a review of notes only to a human author first, unless the
 /// author already had them. An untrusted author never gets notes handed off and is approved only
 /// by the user; a guard with `comment` turns a request for changes on such an author into a
@@ -52,7 +108,6 @@ pub(crate) fn plan_publication(
 ) -> PublicationPlan {
     let own = input.pull_request.author == login;
     let blocking = blocking_count(input, artifact);
-    let (_, notes) = input.split_findings(&artifact.findings);
     let mut plan = PublicationPlan {
         own_pull_request: own,
         ..PublicationPlan::default()
@@ -63,16 +118,8 @@ pub(crate) fn plan_publication(
         plan.decision = Decision::Comment;
     } else if input.rule.on_clean == OnClean::Approve {
         plan.decision = Decision::Approve;
-        plan.await_approval = escalates(input, artifact)
-            || !artifact.human_review.is_empty()
-            || artifact.guard.as_ref().is_some_and(GuardOutcome::holds);
-    } else if input.rule.on_notes == OnNotes::Comment
-        && !notes.is_empty()
-        && input.handoff.is_none()
-        && !own
-        && !input.pull_request.author_bot
-        && !input.author_class.untrusted()
-    {
+        plan.await_approval = !await_reasons(input, artifact, login).is_empty();
+    } else if hands_off_notes(input, artifact, own) {
         plan.decision = Decision::Comment;
         plan.notes_to_author = true;
     } else if input.rule.on_clean == OnClean::Await {
@@ -119,10 +166,10 @@ mod tests {
 
     use autoreview_policy::{
         AuthorClass, Checkout, EVENTS, Event, Level, OnClean, OnFindings, OnNotes, OnSuspect,
-        Pipeline, Protocol, Reviewer, Rule, Trigger, TriggerKind,
+        Pipeline, Protocol, Reviewer, Rule, Trigger, TriggerKind, Verifier,
     };
 
-    use super::{PublicationPlan, plan_publication, publication_event};
+    use super::{AwaitReason, PublicationPlan, await_reasons, plan_publication, publication_event};
     use crate::model::ids::INPUT_VERSION;
     use crate::model::pull_request::SCOPE_FULL;
     use crate::model::{
@@ -131,6 +178,7 @@ mod tests {
     };
     use crate::publish::anchor::anchor_findings;
     use crate::review::input::validate_input;
+    use crate::verify::VERDICT_REFUTED;
 
     fn sha(character: char) -> String {
         character.to_string().repeat(40)
@@ -809,5 +857,175 @@ mod tests {
             ..PublicationPlan::default()
         };
         assert_eq!(publication_event(&changes, 2), Event::ChangesRequested);
+    }
+
+    /// Every cause of a wait is named, and the plan waits exactly when a cause exists.
+    #[test]
+    fn await_reasons_name_every_cause_and_match_the_plan() {
+        let guard = GuardOutcome {
+            signals: vec![GuardSignal {
+                field: "body".to_owned(),
+                signal: "unicode_tags".to_owned(),
+                count: 1,
+            }],
+            score: 100,
+            threshold: 100,
+            suspect: true,
+            outcome: OnSuspect::Await,
+            ..GuardOutcome::default()
+        };
+        let refuted = Finding {
+            severity: "critical".to_owned(),
+            verdict: VERDICT_REFUTED.to_owned(),
+            ..note()
+        };
+        let signalled = Artifact {
+            human_review: vec!["changes `db/schema.sql`".to_owned()],
+            ..Artifact::default()
+        };
+        let escalated = Artifact {
+            findings: vec![refuted],
+            ..Artifact::default()
+        };
+        let guarded = Artifact {
+            guard: Some(guard.clone()),
+            ..Artifact::default()
+        };
+        let everything = Artifact {
+            human_review: signalled.human_review.clone(),
+            findings: escalated.findings.clone(),
+            guard: Some(guard),
+            ..Artifact::default()
+        };
+        let handoff = NotesHandoff {
+            workflow_id: "pr-review-earlier".to_owned(),
+            head_sha: sha('e'),
+            ..NotesHandoff::default()
+        };
+        // Case fields: name, on_clean, artifact, author, on_notes comment, handoff set, reasons.
+        let cases = vec![
+            (
+                "the rule awaits",
+                OnClean::Await,
+                Artifact::default(),
+                "colleague",
+                false,
+                false,
+                vec![AwaitReason::RuleAwaits { handoff: false }],
+            ),
+            (
+                "the rule awaits after a hand-off",
+                OnClean::Await,
+                Artifact::default(),
+                "colleague",
+                false,
+                true,
+                vec![AwaitReason::RuleAwaits { handoff: true }],
+            ),
+            (
+                "notes go to the author before anything waits",
+                OnClean::Await,
+                Artifact {
+                    findings: vec![note()],
+                    ..Artifact::default()
+                },
+                "colleague",
+                true,
+                false,
+                vec![],
+            ),
+            (
+                "a human review signal",
+                OnClean::Approve,
+                signalled,
+                "colleague",
+                false,
+                false,
+                vec![AwaitReason::HumanReview],
+            ),
+            (
+                "a verifier escalation",
+                OnClean::Approve,
+                escalated,
+                "colleague",
+                false,
+                false,
+                vec![AwaitReason::VerifierEscalation],
+            ),
+            (
+                "a text guard",
+                OnClean::Approve,
+                guarded,
+                "colleague",
+                false,
+                false,
+                vec![AwaitReason::TextGuard],
+            ),
+            (
+                "all three causes in a fixed order",
+                OnClean::Approve,
+                everything.clone(),
+                "colleague",
+                false,
+                false,
+                vec![
+                    AwaitReason::HumanReview,
+                    AwaitReason::VerifierEscalation,
+                    AwaitReason::TextGuard,
+                ],
+            ),
+            (
+                "a blocking finding never waits",
+                OnClean::Approve,
+                Artifact {
+                    findings: vec![blocking()],
+                    ..everything.clone()
+                },
+                "colleague",
+                false,
+                false,
+                vec![],
+            ),
+            (
+                "an own pull request never waits",
+                OnClean::Approve,
+                everything,
+                "reviewer",
+                false,
+                false,
+                vec![],
+            ),
+            (
+                "a clean review without a cause",
+                OnClean::Approve,
+                Artifact::default(),
+                "colleague",
+                false,
+                false,
+                vec![],
+            ),
+        ];
+        for (name, on_clean, artifact, author, notes_rule, handoff_set, want) in cases {
+            let mut rule = test_rule(opus(), OnFindings::RequestChanges, on_clean);
+            rule.pipeline.verifier = Some(Verifier {
+                reviewer: opus(),
+                prompt: "Verify the claims.".to_owned(),
+                escalate_severities: vec!["critical".to_owned()],
+                escalate_count: 2,
+            });
+            if notes_rule {
+                rule.on_notes = OnNotes::Comment;
+            }
+            let mut pull_request = test_pull_request(1);
+            pull_request.author = author.to_owned();
+            let mut input = test_input(rule, pull_request);
+            if handoff_set {
+                input.handoff = Some(handoff.clone());
+            }
+            let reasons = await_reasons(&input, &artifact, "reviewer");
+            assert_eq!(reasons, want, "{name}");
+            let plan = plan_publication(&input, &artifact, "reviewer");
+            assert_eq!(plan.await_approval, !reasons.is_empty(), "{name}");
+        }
     }
 }

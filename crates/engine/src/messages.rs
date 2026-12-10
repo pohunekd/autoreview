@@ -12,8 +12,10 @@ use crate::model::{
     ReviewInput, SessionIdentity,
 };
 use crate::publish::neutralize::{single_line, visible_excerpt};
-use crate::publish::plan::{PublicationPlan, blocking_count};
-use crate::publish::render::{guard_text, head_prefix, human_review_text, reviewer_labels};
+use crate::publish::plan::{AwaitReason, PublicationPlan, await_reasons, blocking_count};
+use crate::publish::render::{
+    code_span, guard_text, head_prefix, human_review_text, reviewer_labels,
+};
 use crate::store::Suggestion;
 use crate::verify::{VERDICT_NOT_BLOCKING, VERDICT_REFUTED, demoted, escalates, verification_line};
 
@@ -127,28 +129,103 @@ fn finding_lines(input: &ReviewInput, findings: &[Finding], limit: i64) -> Strin
     lines.join("\n")
 }
 
+/// The rule of a review as a reason line names it: its `match` glob and its trigger.
+fn rule_label(input: &ReviewInput) -> String {
+    format!(
+        "rule {} ({})",
+        code_span(&input.rule.match_glob),
+        input.rule.trigger
+    )
+}
+
+/// One `Reason:` line that names why a clean review waits for the owner.
+fn await_reason_line(
+    input: &ReviewInput,
+    artifact: &Artifact,
+    reason: AwaitReason,
+    limit: i64,
+) -> String {
+    let rule = rule_label(input);
+    let text = match reason {
+        AwaitReason::RuleAwaits { handoff } => {
+            let mut text =
+                format!("{rule} asks for your approval of every clean review (on_clean: await)");
+            if let Some(handoff) = input.handoff.as_ref().filter(|_| handoff) {
+                text.push_str(&format!(
+                    "; the author requested the review again after the notes were handed to them at `{}`",
+                    head_prefix(&handoff.head_sha)
+                ));
+            }
+            text
+        }
+        AwaitReason::HumanReview => format!(
+            "{rule} approves clean reviews, but the pull request matched its human review signals: {}",
+            human_review_text(&artifact.human_review, limit)
+        ),
+        AwaitReason::VerifierEscalation => {
+            let ids: Vec<String> = (artifact.findings.iter())
+                .filter(|finding| demoted(finding))
+                .map(|finding| {
+                    let verdict = if finding.verdict == VERDICT_REFUTED {
+                        "refuted"
+                    } else {
+                        "not blocking"
+                    };
+                    format!("{} ({verdict})", single_line(&finding.id))
+                })
+                .collect();
+            format!(
+                "the verification demoted blocking findings, check them before approving: {}",
+                ids.join(", ")
+            )
+        }
+        AwaitReason::TextGuard => {
+            let flagged = artifact.guard.as_ref().map(guard_text).unwrap_or_default();
+            format!(
+                "{rule} approves clean reviews, but the text guard flagged the pull request: {flagged}"
+            )
+        }
+    };
+    format!("Reason: {text}")
+}
+
 /// The approval request sent when a clean review waits for the owner.
 ///
-/// The reply instruction precedes the notes, so a cut at the limit keeps it.
+/// One `Reason:` line per cause and the reply instruction precede the summary and the notes, so
+/// a cut at the limit keeps them.
 pub(crate) fn approval_requested_message(
     excerpt_characters: i64,
     input: &ReviewInput,
     artifact: &Artifact,
 ) -> String {
     let (_, notes) = input.split_findings(&artifact.findings);
+    let causes = await_reasons(input, artifact, &input.publisher_login);
+    let reasons: String = (causes.iter())
+        .map(|reason| {
+            format!(
+                "\n{}",
+                await_reason_line(input, artifact, *reason, excerpt_characters)
+            )
+        })
+        .collect();
     let mut message = format!(
         concat!(
-            "{}\nBlocking findings: 0\nNon-blocking notes: {}\n\n",
+            "{}\nBlocking findings: 0\nNon-blocking notes: {}{}\n\n",
             "Reply to this message with: approve\n",
             "Nothing has been posted to GitHub. ",
-            "The approval expires after {}.\n\nSummary:\n{}"
+            "Without a reply nothing is published, and the approval expires after {}.",
+            "\n\nSummary:\n{}"
         ),
         review_header(APPROVAL_REQUESTED_TITLE, input),
         notes.len(),
+        reasons,
         approval_window(input.approval_timeout_seconds),
         summary_lines(artifact, excerpt_characters)
     );
-    if let Some(handoff) = &input.handoff {
+    if let Some(handoff) = &input.handoff
+        && !causes.contains(&AwaitReason::RuleAwaits { handoff: true })
+    {
+        // A rule that no longer awaits keeps the hand-off context; its reason line cannot carry it.
         message.push_str(&format!(
             "\nThe author requested the review again after the notes were handed to them at `{}`.",
             head_prefix(&handoff.head_sha)
@@ -159,25 +236,11 @@ pub(crate) fn approval_requested_message(
         message.push('\n');
         message.push_str(&line);
     }
-    if !artifact.human_review.is_empty() {
-        message.push_str(concat!(
-            "\nThis rule approves clean reviews without you, ",
-            "but the pull request matched its human review signals: "
-        ));
-        message.push_str(&human_review_text(
-            &artifact.human_review,
-            excerpt_characters,
-        ));
-        message.push('.');
-    }
-    if let Some(guard) = artifact.guard.as_ref().filter(|guard| guard.holds()) {
-        let lead = if approves_clean(input) {
-            "This rule approves clean reviews without you, but the text guard"
-        } else {
-            "The text guard"
-        };
+    if let Some(guard) = artifact.guard.as_ref().filter(|guard| guard.holds())
+        && !approves_clean(input)
+    {
         message.push_str(&format!(
-            "\n{lead} flagged the pull request: {}.",
+            "\nThe text guard flagged the pull request: {}.",
             guard_text(guard)
         ));
     }
@@ -187,11 +250,7 @@ pub(crate) fn approval_requested_message(
             .filter(|finding| demoted(finding))
             .cloned()
             .collect();
-        message.push_str(concat!(
-            "\nThis rule approves clean reviews without you, ",
-            "but the verification demoted these blocking findings, ",
-            "check before approving:\n"
-        ));
+        message.push_str("\nDemoted blocking findings:\n");
         message.push_str(&finding_lines(input, &demoted_findings, excerpt_characters));
     }
     let answered = answered_lines(artifact, excerpt_characters);

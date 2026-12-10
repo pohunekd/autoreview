@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use autoreview_policy::{EVENTS, Event, Level, Rule};
 
 use crate::config::{Credential, Credentials};
+use crate::integrations::ChangedFile;
+use crate::messages::APPROVAL_REQUESTED_TITLE;
 use crate::model::ids::INPUT_VERSION;
 use crate::model::pull_request::SCOPE_FULL;
 use crate::model::{
@@ -217,4 +219,43 @@ async fn listed_team_request_is_reviewed_and_an_unlisted_one_is_not() {
         "the team request is reviewed once"
     );
     listed.stop_engine().await;
+}
+
+/// A clean review held by a human review signal names its rule and the matched path in the
+/// approval request, before the reply instruction (#611).
+#[tokio::test]
+async fn human_review_hold_names_its_rule_and_path_in_the_approval_request() {
+    let mut h = start_harness(|_| {}).await;
+    h.fake.lock().changed = vec![ChangedFile {
+        path: "db/schema.sql".to_owned(),
+        status: "modified".to_owned(),
+        ..ChangedFile::default()
+    }];
+    let pr = integration_pull_request("risky/tool", &sha("a"));
+    h.fake.open(pr.clone(), h.rule(&pr.repository));
+    h.poll_until("the approval request", || {
+        h.fake.has_note(Level::Action, APPROVAL_REQUESTED_TITLE)
+    })
+    .await;
+    assert_eq!(h.publications(), 0, "the held review posted a review");
+    let (_, notes, _, _) = h.fake.snapshot();
+    let request = notes
+        .iter()
+        .find(|note| note.message.contains(APPROVAL_REQUESTED_TITLE))
+        .expect("the approval request was sent");
+    let reason = request
+        .message
+        .lines()
+        .position(|line| {
+            line.starts_with("Reason: rule `risky/*` (review-requested)")
+                && line.contains("db/schema.sql")
+        })
+        .expect("the request names the rule and the matched path");
+    let reply = request
+        .message
+        .lines()
+        .position(|line| line.starts_with("Reply to this message with: approve"))
+        .expect("the request carries the reply instruction");
+    assert!(reason < reply, "the reason follows the reply instruction");
+    h.stop_engine().await;
 }
