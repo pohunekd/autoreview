@@ -118,7 +118,8 @@ request. See [GitHub identity](github-identity.md#the-own-pull-request-rule).
 
 A rule with `on_clean: await` ends a clean review in a wait. A rule with
 `on_clean: approve` ends in a wait only when the review was escalated: by the
-verifier, a human review signal or the text guard. The wait works like this:
+verifier, a human review signal or the text guard. The approval request names the
+cause of the wait; see [Notifications](notifications.md). The wait works like this:
 
 1. The review is recorded as waiting, and the engine releases the pull request
    from scheduling. The record is written before the release, so discovery never

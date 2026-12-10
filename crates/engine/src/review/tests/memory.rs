@@ -134,7 +134,7 @@ async fn renewed_request_after_a_notes_handoff_asks_for_approval_without_a_revie
         h.started_count() == 2
             && h.publications() == 1
             && h.fake
-                .has_note(Level::Action, "The author requested the review again")
+                .has_note(Level::Action, "the author requested the review again")
             && h.fake.has_note(Level::Action, "Non-blocking notes: 1"),
         "the renewed request must reuse the hand-off review: {} sessions, {} publications",
         h.started_count(),
