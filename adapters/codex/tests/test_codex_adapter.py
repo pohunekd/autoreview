@@ -980,8 +980,8 @@ class VersionProbeTests(unittest.TestCase):
     def test_title_precedes_the_read_of_the_input_frame(self) -> None:
         # pohunek writes the input of a `manifest_idle` runtime only after an idle
         # title, so a title that waits for the input deadlocks the session start.
-        # The argument list is the one pohunek launches: the profile args and the
-        # trailing --no-daemon of its Codex hook handler.
+        # The argument list is the one pohunek launches: the profile args and what its
+        # codex-launch-hook-v1 handler appends, --no-daemon and one `-c hooks=...`.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = self.install_wrapper(root, "{fake}\n")
@@ -998,6 +998,8 @@ class VersionProbeTests(unittest.TestCase):
                     "model-x",
                     "high",
                     POHUNEK_NO_DAEMON,
+                    "-c",
+                    "hooks={}",
                 ],
                 env={"PATH": CHILD_PATH, "HOME": str(home)},
                 cwd=home,
@@ -1057,13 +1059,29 @@ class VersionProbeTests(unittest.TestCase):
         self.assertEqual(process.returncode, wrapper.EXIT_USAGE)
         self.assertIn(SUBREAPER_ONLY.encode("utf-8"), stderr)
 
-    def test_refuses_arguments_beyond_one_trailing_no_daemon(self) -> None:
+    def test_drops_the_arguments_of_pohunek_codex_hook_handlers(self) -> None:
+        # codex-hook-v1 appends --no-daemon; codex-launch-hook-v1 (Codex package 1.11.0
+        # or newer) appends --no-daemon and one `-c hooks=<inline table>`.
+        profile = ["/bin/codex", "262144", "262144", "60", "model-x", "high"]
+        hooks = 'hooks={SessionStart = [{hooks = [{type = "command", command = "x"}]}]}'
+        for appended in (
+            [],
+            [POHUNEK_NO_DAEMON],
+            [POHUNEK_NO_DAEMON, "-c", hooks],
+            ["-c", hooks, POHUNEK_NO_DAEMON],
+            [POHUNEK_NO_DAEMON, "--config", hooks],
+        ):
+            with self.subTest(appended=appended):
+                self.assertEqual(wrapper.without_launch_arguments([*profile, *appended]), profile)
+
+    def test_refuses_arguments_beyond_the_hook_handler_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             script = self.install_wrapper(root, "{fake}\n")
             fake = str(root / "fake-codex")
             profile = [fake, "262144", "262144", "60", "model-x", "high"]
             flag = POHUNEK_NO_DAEMON
+            hooks = "hooks={}"
             for arguments in (
                 [*profile, flag, flag],
                 [flag, *profile],
@@ -1071,6 +1089,10 @@ class VersionProbeTests(unittest.TestCase):
                 [fake, "262144", "262144", "60", "model-x", "high", "--other"],
                 [*profile, flag, "resume", "conversation-x"],
                 profile[:-1],
+                [*profile, flag, "-c", hooks, "-c", hooks],
+                [*profile, flag, "-c", 'sandbox_mode="danger-full-access"'],
+                [*profile, flag, "-c"],
+                [*profile, flag, "--profile", hooks],
             ):
                 with self.subTest(arguments=arguments):
                     result = self.run_wrapper(root, script, arguments)

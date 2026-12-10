@@ -650,11 +650,15 @@ a report without them (`review_adapter_outdated`).
 
 Read-only is fixed in the adapter: the arguments above are not configurable, and
 the adapter accepts exactly the six arguments that the renderer writes, no
-more, followed at most by one `--no-daemon`. Pohunek's Codex hook handler
-appends that flag to every Codex launch, profile sessions included. The adapter
-drops it: it keeps an interactive Codex off the shared app-server daemon, and
+more, followed only by what pohunek's Codex hook handlers append to every Codex
+launch, profile sessions included: at most one `--no-daemon` and, from the
+`codex-launch-hook-v1` handler of the Codex package 1.11.0 on, at most one
+`-c hooks=<inline table>`, in either order. The adapter drops both:
+`--no-daemon` keeps an interactive Codex off the shared app-server daemon, and
 `codex exec` always runs its app-server in its own process and has no such
-option. The renderer is an allowlist for the arguments of the base profile: it
+option; the hooks override registers pohunek's hooks for an interactive Codex,
+while the adapter runs Codex with `--ignore-user-config` and reports through its
+own terminal title. Any other `-c` key is refused. The renderer is an allowlist for the arguments of the base profile: it
 accepts these spellings, each setting at most once, and drops them because the adapter passes them itself. Every other
 argument is refused, among them any other sandbox mode or approval policy,
 `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `--add-dir`,

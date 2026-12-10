@@ -250,7 +250,8 @@ adapter in `adapters/codex/` sets a fixed title before it reads its request; a
 profile whose program sets no title, such as an adapter written by an older
 autoreview or a wrapper of your own, never becomes ready. Neither does a program
 that exits before its title because it refuses the `--no-daemon` that pohunek
-appends to every Codex launch. Run
+appends to every Codex launch, or, with the Codex package 1.11.0 or newer, the
+`-c hooks=...` override that follows it (the session ends with exit code 64). Run
 `autoreview profiles install` with the same flags on the review host (an upgrade
 from 0.3.0 or earlier adds `--pohunek-timeout-seconds`; with
 `--replace` when the command did not write the profile; it prints `updated`
