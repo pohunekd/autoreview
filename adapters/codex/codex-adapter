@@ -102,11 +102,17 @@ NEUTRALIZED_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
 READY_TITLE = b"\x1b]0;autoreview codex adapter\x07"
 REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 PROFILE_ARGUMENT_COUNT = 6
-# Pohunek's codex-hook-v1 handler appends this to every Codex launch, profile
+# Pohunek's Codex hook handlers append this to every Codex launch, profile
 # sessions included, after the profile args. It keeps an interactive Codex TUI
 # off the shared app-server daemon; `codex exec` always runs its app-server in
 # process and has no such option, so the adapter drops it.
 NO_DAEMON_ARGUMENT = "--no-daemon"
+# Pohunek's codex-launch-hook-v1 handler (Codex package 1.11.0 or newer) also
+# appends one `-c hooks=<inline table>` that registers pohunek's hooks for an
+# interactive Codex. The adapter runs `codex exec` with --ignore-user-config and
+# reports through its own terminal title, so it drops this override too.
+CONFIG_FLAGS = frozenset({"-c", "--config"})
+LAUNCH_HOOKS_PREFIX = "hooks="
 # The renderer writes the Codex path into this file next to the wrapper.
 # The bare --version probe gets no arguments and no profile environment, so the
 # file is the only place both the probe and a launch can read it from.
@@ -930,25 +936,45 @@ def exec_version_probe() -> NoReturn:
     os.execve(codex_binary, [codex_binary, "--version"], codex_environment(dict(os.environ)))
 
 
+def without_launch_arguments(arguments: list[str]) -> list[str] | None:
+    """Returns the six profile arguments without what pohunek's Codex hook handlers
+    append after them: at most one --no-daemon and at most one `-c hooks=...`
+    override, in any order. Returns None for any other argument list."""
+    profile, appended = arguments[:PROFILE_ARGUMENT_COUNT], arguments[PROFILE_ARGUMENT_COUNT:]
+    if len(profile) != PROFILE_ARGUMENT_COUNT or NO_DAEMON_ARGUMENT in profile:
+        return None
+    no_daemon = hooks = 0
+    index = 0
+    while index < len(appended):
+        argument = appended[index]
+        if argument == NO_DAEMON_ARGUMENT:
+            no_daemon += 1
+            index += 1
+        elif (
+            argument in CONFIG_FLAGS
+            and index + 1 < len(appended)
+            and appended[index + 1].startswith(LAUNCH_HOOKS_PREFIX)
+        ):
+            hooks += 1
+            index += 2
+        else:
+            return None
+    if no_daemon > 1 or hooks > 1:
+        return None
+    return profile
+
+
 def main() -> NoReturn:
     # Pohunek's runtime version probe runs the profile program with a bare
     # --version and without the profile args, so answer it for Codex.
     if sys.argv[1:] == ["--version"]:
         exec_version_probe()
-    profile_arguments = sys.argv[1:]
-    if (
-        len(profile_arguments) == PROFILE_ARGUMENT_COUNT + 1
-        and profile_arguments[-1] == NO_DAEMON_ARGUMENT
-    ):
-        profile_arguments = profile_arguments[:-1]
-    if (
-        len(profile_arguments) != PROFILE_ARGUMENT_COUNT
-        or NO_DAEMON_ARGUMENT in profile_arguments
-    ):
+    profile_arguments = without_launch_arguments(sys.argv[1:])
+    if profile_arguments is None:
         fail(
             "expected Codex executable, maximum input size, maximum result size, "
             "maximum retention time, model, and reasoning effort, optionally "
-            f"followed by {NO_DAEMON_ARGUMENT}"
+            f"followed by {NO_DAEMON_ARGUMENT} and one -c {LAUNCH_HOOKS_PREFIX}<table>"
         )
     (
         codex_binary,
