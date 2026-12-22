@@ -3,6 +3,19 @@
 Release notes of autoreview, newest first. Unreleased changes are fragments
 under `changelog.d/`; `scripts/changelog fold` moves them here.
 
+## 0.12.0 - 2026-12-22
+
+### Changed
+
+- `scripts/setup` installs no agent hooks, because autoreview does not need them. Hooks from an earlier setup stay installed: `pohunek integration status --agent <agent>` shows them and `pohunek integration uninstall --agent <agent>` removes them, after you make sure that no other session of that user relies on them. ([#607](https://github.com/pohunekd/autoreview/issues/607))
+- Every reviewer now receives the pull request's title and description, as untrusted data bounded by `limits.max_issue_characters`, and can compare the change with what the author states. Make sure each adapter profile's `--maximum-input-bytes` covers up to 7 more bytes for each of those characters. ([#610](https://github.com/pohunekd/autoreview/issues/610))
+- The approval request of a clean review that waits for you starts with one `Reason:` line per cause: the rule's `on_clean: await`, its matched human review signals, a verifier escalation with the demoted finding ids, or the text guard, so a cut message still says why it waits. ([#611](https://github.com/pohunekd/autoreview/issues/611))
+
+### Fixed
+
+- A pohunek session warning of kind `hook`, which pohunek 0.46 reports while installed agent hook scripts are still registered, no longer fails the review; it is logged as a warning. Any other session warning that fails a review now logs its kind and message. ([#605](https://github.com/pohunekd/autoreview/issues/605))
+- The Codex adapter accepts and drops the `-c hooks=<inline table>` override that the `codex-launch-hook-v1` handler of pohunek's Codex package 1.11.0 or newer appends to every Codex launch after `--no-daemon`; before, the adapter exited 64 before its title and every Codex review failed with `pohunek_session_start_failed`. Any other appended argument is still refused. ([#608](https://github.com/pohunekd/autoreview/issues/608))
+
 ## 0.11.0 - 2026-12-08
 
 ### Added
