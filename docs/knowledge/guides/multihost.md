@@ -30,7 +30,7 @@ A deployment over several machines has two roles. One machine can hold both.
 | Machine | Runs | Holds |
 |---|---|---|
 | The autoreview server | `autoreview serve` and the hourly `review-queue`, `gh`, the pohunek CLI | `config.yaml`, the policy, the prompts, the store, the secrets file |
-| Each review host | the pohunek daemon with its login service, Claude Code or Codex | the official runtime packages and hooks, the agent profiles, the registered repositories |
+| Each review host | the pohunek daemon with its login service, Claude Code or Codex | the official runtime packages, the agent profiles, the registered repositories |
 
 They are joined by pohunek remote hosts: the server's pohunek CLI reaches each
 review host by its pohunek name over an overlay network (see
@@ -48,7 +48,7 @@ steps split like this:
 | autoreview binary | yes | yes, for `profiles install` |
 | pohunek with its login service | the CLI and the remote host setup | yes |
 | Configuration (`autoreview init`), secrets file, `validate` | yes | no |
-| Runtime packages and hooks | no | yes |
+| Runtime packages | no | yes |
 | Agent profiles (`autoreview profiles install`) | no | yes, as the user of its daemon |
 | User service and lingering | yes | lingering, for the pohunek daemon |
 
