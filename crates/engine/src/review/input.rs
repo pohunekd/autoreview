@@ -28,6 +28,9 @@ pub(crate) const STEP_DISCUSSION: &str = "discussion";
 /// Step that stores the issues the pull request closes, bounded, for an intent check.
 pub(crate) const STEP_LINKED_ISSUES: &str = "linked_issues";
 
+/// Step that stores the pull request title and description, bounded, for every reviewer.
+pub(crate) const STEP_PULL_REQUEST_TEXT: &str = "pull_request_text";
+
 /// Step that stores the outcome of the read of the repository's `REVIEW.md`.
 pub(crate) const STEP_REVIEW_RULES: &str = "review_rules";
 

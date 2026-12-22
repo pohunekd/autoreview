@@ -545,7 +545,11 @@ its message.
 Prompt paths are relative to the policy file and must stay inside its
 directory. autoreview appends a trusted request context (repository, number,
 head SHA, reviewer, review scope, prior findings) after the prompt; the pull
-request content itself is always untrusted input. See
+request content itself is always untrusted input. Every reviewer request also
+carries the pull request's title and description as untrusted data on one line
+of JSON, bounded by `limits.max_issue_characters`
+([configuration](configuration.md#limits)); a text over the limit is cut and
+marked `truncated`, and when they cannot be read the request says so. See
 [writing prompts](knowledge/guides/writing-prompts.md).
 
 ## Validation errors

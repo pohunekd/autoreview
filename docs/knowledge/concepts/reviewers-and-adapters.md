@@ -676,7 +676,7 @@ a default in the code:
 | Setting | Where | Meaning |
 |---|---|---|
 | Codex executable | `--codex-binary` of `render_profile.py`: written to the file `<wrapper>.codex-binary` next to the resolved wrapper, and passed as the first program argument | Absolute path. The file must be a regular file owned by the current user and not writable by the group or others. A missing or invalid file, or a first argument that differs from the file, stops the run with a message. |
-| Input limit | `--maximum-input-bytes` | The largest request that the adapter accepts. A re-review request also carries the prior findings and the discussion (bounded by `limits.max_discussion_characters`), and with `intent_check: issues` every request carries the closed issues (bounded by `limits.max_issue_characters`), so the limit must cover them. Both limits count characters, not bytes. |
+| Input limit | `--maximum-input-bytes` | The largest request that the adapter accepts. Every reviewer request carries the pull request's title and description (up to `limits.max_issue_characters` characters), a re-review request also carries the prior findings and the discussion (bounded by `limits.max_discussion_characters`), and with `intent_check: issues` every request carries the closed issues (bounded by `limits.max_issue_characters`), so the limit must cover them. Both limits count characters, not bytes. |
 | Result limit | `--maximum-result-bytes` | The largest report that the adapter prints. |
 | Retention | `--maximum-retention-seconds` | How long the adapter stays alive after the result, so that the coordinator can read it. |
 | Model and reasoning effort | `--model`, `--reasoning-effort` | `--reasoning-effort` is one of `low`, `medium`, `high`, `xhigh`. |
@@ -795,7 +795,8 @@ and the design below is the outline that such a protocol would have to meet; the
 2. **A request.** The trusted context (repository, pull request number, head SHA,
    base branch, review scope, prior findings) and the pipeline prompt, rendered
    the same way for every protocol. The pull request content is marked as
-   untrusted.
+   untrusted; this includes its title and description, which every reviewer
+   request carries as one line of JSON.
 3. **A result.** A machine-checkable format with the reviewed head SHA, a summary,
    findings with severity, confidence, path, line, title and body, and the list of
    tests the agent ran. The engine must be able to reject anything that does not

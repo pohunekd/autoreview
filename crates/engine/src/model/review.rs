@@ -112,6 +112,26 @@ impl LinkedIssue {
     }
 }
 
+/// The title and description of the pull request, read once per review.
+///
+/// The text states what the author says the change does; it is untrusted data handed to the
+/// reviewers. A failed read stores `read: false` with empty text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, remote = "Self")]
+pub struct PullRequestText {
+    /// Whether GitHub answered the read; `false` when it failed or was refused.
+    pub read: bool,
+    /// Pull request title, cut to the configured limit.
+    pub title: String,
+    /// Pull request description, cut to the configured limit; empty when the pull request
+    /// has none.
+    pub body: String,
+    /// Set when the title or the description was cut or left out for the limit.
+    pub truncated: bool,
+}
+
+autoreview_go_compat::object_only_serde!(PullRequestText);
+
 /// The issues that the pull request closes, read once per review.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, remote = "Self")]

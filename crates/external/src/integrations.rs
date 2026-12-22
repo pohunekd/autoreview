@@ -16,7 +16,7 @@ use autoreview_engine::integrations::{
 };
 use autoreview_engine::model::{
     CandidateList, Discussion, HostCapacity, LinkedIssues, PriorFinding, ProjectRoute,
-    PublishResult, PullRequest, SessionIdentity,
+    PublishResult, PullRequest, PullRequestText, SessionIdentity,
 };
 use autoreview_engine::notify::Notification;
 use autoreview_guard::FieldKind;
@@ -307,6 +307,17 @@ impl Integrations for External {
     ) -> Result<LinkedIssues, Error> {
         (self.github)
             .list_closing_issues(cancel, credential, pull_request)
+            .await
+    }
+
+    async fn read_pull_request_text(
+        &self,
+        cancel: &CancellationToken,
+        credential: &Credential,
+        pull_request: &PullRequest,
+    ) -> Result<PullRequestText, Error> {
+        (self.github)
+            .pull_request_text(cancel, credential, pull_request)
             .await
     }
 

@@ -33,8 +33,8 @@ use crate::integrations::{
 use crate::model::review::PRIOR_FIXED;
 use crate::model::{
     Candidate, CandidateList, Decision, Discussion, HostCapacity, LinkedIssues, PriorFinding,
-    ProjectRoute, PublishResult, PullRequest, RejectedCandidate, RequestStatus, RequestedReviewer,
-    SessionIdentity, request_status,
+    ProjectRoute, PublishResult, PullRequest, PullRequestText, RejectedCandidate, RequestStatus,
+    RequestedReviewer, SessionIdentity, request_status,
 };
 use crate::notify::Notification;
 use crate::protocol::agy::AGY_RESULT_PROTOCOL;
@@ -108,6 +108,8 @@ pub(crate) struct FakeState {
     pub(crate) closing_issues: Option<LinkedIssues>,
     /// Pull request of each closing-issue read, as `repository#number`, in order.
     pub(crate) closing_reads: Vec<String>,
+    /// Title and description that the read returns; `None` makes GitHub refuse the read.
+    pub(crate) pull_request_text: Option<PullRequestText>,
     /// Repository files by `<sha>:<path>`; a file that is not listed is absent.
     pub(crate) files: BTreeMap<String, String>,
     /// Commits that the commit read returns, by SHA; a SHA that is not listed is not found.
@@ -745,6 +747,17 @@ impl Integrations for FakeIntegration {
             (state.closing_issues.clone())
                 .ok_or_else(|| Error::workflow("github_request_rejected", true, None))
         };
+        ready(result)
+    }
+
+    fn read_pull_request_text(
+        &self,
+        _cancel: &CancellationToken,
+        _credential: &Credential,
+        _pull_request: &PullRequest,
+    ) -> impl Future<Output = Result<PullRequestText, Error>> + Send {
+        let result = (self.lock().pull_request_text.clone())
+            .ok_or_else(|| Error::workflow("github_request_rejected", true, None));
         ready(result)
     }
 

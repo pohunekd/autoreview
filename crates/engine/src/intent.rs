@@ -338,7 +338,7 @@ mod tests {
                 &discussion,
                 RequestSections {
                     linked: Some(linked),
-                    rules: None,
+                    ..RequestSections::default()
                 },
                 NONCE,
                 None,
