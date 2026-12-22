@@ -10,8 +10,9 @@ MATRIX_ACCESS_TOKEN, MATRIX_HOMESERVER, the AUTOREVIEW_ copies and `HERMES_PR_RE
 any other assignment only the end of its value is checked, so that a quote or a backslash
 cannot carry it into the next line, and the value is never decoded or kept. Every other line
 of every file must be in a strict subset of the systemd syntax. Every `HERMES_PR_REVIEW_*`
-variable is mapped to its config.yaml key, and CONFIG_OUT is written with mode 0600. An
-existing file is never overwritten.
+variable is mapped to its config.yaml key, except `HERMES_PR_REVIEW_REVIEW_TEAMS_JSON`, which
+is written only when the file assigns it; CONFIG_OUT is written with mode 0600. An existing
+file is never overwritten.
 
 Secrets stay in the environment files. The script checks only that GH_TOKEN and
 MATRIX_ACCESS_TOKEN are assigned and that each value ends on its line; it never decodes,
@@ -62,7 +63,8 @@ LEVELS = (
 )
 
 # Variables in the order they are checked, so the first finding is always the same one, with
-# the kind of value and the config.yaml key; None is a value placed by hand in render().
+# the kind of value and the config.yaml key; None is a value placed by hand in render(). An
+# optional variable is skipped when no file assigns it.
 VARIABLES = (
     ("POLICY_FILE", "text", "policy_file"),
     ("DEBOUNCE_SECONDS", "integer", "schedule.debounce_seconds"),
@@ -74,6 +76,7 @@ VARIABLES = (
     ),
     ("GITHUB_HOST", "text", "github.host"),
     ("GITHUB_LOGIN", "text", None),
+    ("REVIEW_TEAMS_JSON", "optional_teams", None),
     (GH_TOKEN, "secret", None),
     ("GH_BIN", "text", "github.gh_bin"),
     ("POHUNEK_BIN", "text", "pohunek.bin"),
@@ -371,7 +374,11 @@ def convert(values, secrets):
                 raise Finding(f"{name}: missing")
             continue
         value = values.get(name)
-        if value is None or go_blank(value):
+        if value is None:
+            if kind == "optional_teams":
+                continue
+            raise Finding(f"{name}: missing")
+        if go_blank(value):
             raise Finding(f"{name}: missing")
         if kind == "text":
             converted = value
@@ -383,7 +390,7 @@ def convert(values, secrets):
             converted = positive(name, value, MILLISECONDS_MAX)
         elif kind == "positive":
             converted = positive(name, value, INT64_MAX)
-        elif kind == "hosts":
+        elif kind in ("hosts", "optional_teams"):
             converted = text_list(name, value)
         elif kind == "delays":
             converted = delays(name, value)
@@ -459,6 +466,16 @@ def render(out):
         f"project_id: {quoted(entry['project_id'])}}}"
         for repository, entry in sorted(out["pohunek.route_overrides"].items())
     ]
+    credential_lines = [
+        "  credentials:",
+        "    - name: default",
+        f"      login: {quoted(out[PREFIX + 'GITHUB_LOGIN'])}",
+        f"      token_env: {GH_TOKEN_COPY}",
+        '      match: ["*"]',
+    ]
+    teams_variable = PREFIX + "REVIEW_TEAMS_JSON"
+    if teams_variable in out:
+        credential_lines.append(f"      review_teams: {flow(out[teams_variable])}")
     lines = [
         "# Written by scripts/env-to-config from the HERMES_PR_REVIEW_* environment files.",
         "# Secrets stay in the environment file; the *_env keys name the variables.",
@@ -470,11 +487,7 @@ def render(out):
         # Fixed values: the environment files have no such settings.
         "  credential_check_hours: 24",
         "  expiry_warning_days: 14",
-        "  credentials:",
-        "    - name: default",
-        f"      login: {quoted(out[PREFIX + 'GITHUB_LOGIN'])}",
-        f"      token_env: {GH_TOKEN_COPY}",
-        '      match: ["*"]',
+        *credential_lines,
         "",
         "pohunek:",
         *keys("pohunek", ("bin", "state_home", "runtime_dir", "timeout_seconds")),
