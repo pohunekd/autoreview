@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Sets up autoreview on one Linux machine, or one Mac on Apple Silicon, that
 # also runs the pohunek daemon: autoreview, pohunek, the configuration, the
-# secrets file, the runtime packages, the hooks, the agent profiles and the
-# user service: systemd user units on Linux, launchd agents on macOS.
+# secrets file, the runtime packages, the agent profiles and the user service:
+# systemd user units on Linux, launchd agents on macOS.
 #
 # usage: scripts/setup [--dry-run] [--dir DIR] [--login LOGIN]
 #                      [--pohunek-host HOST] [--example NAME] [--notifier NAME]
@@ -765,11 +765,6 @@ print("hours=" + " ".join("%d:%02d" % hour for hour in hours))
 #                   healthy package serves RUNTIME in `pohunek plugin list --json`
 #                   (the rule of `autoreview profiles install`), else `absent`
 #   host_id         the host_id of `pohunek host governance inspect HOST --json`
-#   hooks           the hook state of the one agent of `pohunek integration
-#                   status --agent RUNTIME --json`, `refused` when pohunek asks
-#                   to repair its configuration first (an untrusted config home
-#                   or file), or `no-home` when its config home does not exist
-#   warnings        the warnings of that agent, one per line
 json_query() {
     python3 -I -c '
 import json
@@ -796,16 +791,6 @@ try:
         print("present" if len(serving) == 1 else "absent")
     elif query == "host_id":
         print(document["ok"]["host_id"])
-    elif query == "hooks":
-        (agent,) = document["ok"]["agents"]
-        if agent["recovery"] == "repair_configuration":
-            print("refused")
-        else:
-            print(agent["state"] if agent["available"] is True else "no-home")
-    elif query == "warnings":
-        (agent,) = document["ok"]["agents"]
-        for warning in agent["warnings"]:
-            print(warning)
     else:
         sys.exit(2)
 except (KeyError, TypeError, ValueError):
@@ -1249,12 +1234,6 @@ codex_profiles() {
 # Prints `present` or `absent` for the official package of runtime $1.
 package_state() {
     "$pohunek_bin" plugin list --json | json_query package "$1"
-}
-
-# Prints the hook state of runtime $1: current, not_installed, outdated,
-# refused or no-home.
-hook_state() {
-    "$pohunek_bin" integration status --agent "$1" --json | json_query hooks
 }
 
 # Creates the private download directory once per run; it is removed on exit.
@@ -1704,41 +1683,6 @@ step_packages() {
             || fail 6 "pohunek plugin install failed for $agent"
         state=$(package_state "$agent") || fail 6 "pohunek plugin list --json failed"
         [ "$state" = present ] || fail 6 "pohunek plugin install left no serving $agent package"
-    done
-}
-
-step_hooks() {
-    local agent state
-    for agent in "${agents[@]}"; do
-        state=$(hook_state "$agent") \
-            || fail 6 "pohunek integration status --agent $agent --json failed"
-        case $state in
-            current)
-                in_place "hooks $agent"
-                continue
-                ;;
-            no-home)
-                fail 3 "missing the config home of $agent; run $agent once," \
-                    "then run $(rerun_command)"
-                ;;
-            refused)
-                echo "pohunek asks to repair the config home of $agent first:" >&2
-                "$pohunek_bin" integration status --agent "$agent" --json \
-                    | json_query warnings | sed 's/^/  /' >&2 \
-                    || fail 6 "pohunek integration status --agent $agent --json failed"
-                agent_trust_lines "$agent" | sort -u >&2
-                fail 3 "missing a config home of $agent that pohunek accepts;" \
-                    "do what the lines above say, then run $(rerun_command)"
-                ;;
-        esac
-        approve "hooks $agent (pohunek offers no dry run of this command)" \
-            "$pohunek_bin integration install --agent $agent"
-        "$pohunek_bin" integration install --agent "$agent" \
-            || fail 6 "pohunek integration install --agent $agent failed"
-        state=$(hook_state "$agent") \
-            || fail 6 "pohunek integration status --agent $agent --json failed"
-        [ "$state" = current ] \
-            || fail 6 "pohunek integration install --agent $agent left the hooks $state"
     done
 }
 
@@ -2262,7 +2206,7 @@ print_plan() {
     fi
     if [ ! -e "$dir/config.yaml" ] || [ ! -f "$env_file" ] || [ "$pohunek_state" != ok ] \
         || [ "$autoreview_state" = missing ] || [ "$autoreview_state" = older ]; then
-        plan "secrets, validate, profiles, packages, hooks" "decided after the steps above"
+        plan "secrets, validate, profiles, packages" "decided after the steps above"
     else
         plan_profiles
     fi
@@ -2303,7 +2247,7 @@ print_plan() {
     fi
 }
 
-# Prints the plan lines of the secrets, the profiles, the packages and the hooks.
+# Prints the plan lines of the secrets, the profiles and the packages.
 plan_profiles() {
     local name state agent absent=0
     local -a known=()
@@ -2345,14 +2289,6 @@ plan_profiles() {
         else
             plan "runtime package $agent" "will run"
         fi
-        state=$(hook_state "$agent") || state="unreadable"
-        if [ "$state" = current ]; then
-            plan "hooks $agent" "in place, skipped"
-        elif [ "$state" = refused ]; then
-            plan "hooks $agent" "stops: pohunek asks to repair its config home"
-        else
-            plan "hooks $agent" "will run ($state)"
-        fi
     done
 }
 
@@ -2378,7 +2314,6 @@ run_steps() {
     step_validate
     collect_profiles
     step_packages
-    step_hooks
     step_profiles
     if [ "$os" = Darwin ]; then
         step_agents

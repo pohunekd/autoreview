@@ -50,7 +50,7 @@ each step by hand, or on a system without systemd user units, follow the
 | The configuration, the policy and the prompts (`autoreview init`, run under `umask 077`) | the directory you name, for example `~/autoreview`, mode 0700 |
 | The store, private to your user (the units set `UMask=0077`) | `autoreview.db` in that directory |
 | The secrets file, empty, mode 0600 | `$XDG_CONFIG_HOME/autoreview/autoreview.env` (`~/.config/...`) |
-| The official runtime packages and hooks of the agents | pohunek's own directories |
+| The official runtime packages of the agents | pohunek's own directories |
 | The agent profiles and their adapters (`autoreview profiles install`) | `~/.config/pohunek/agents/`, `~/.local/share/autoreview/adapters/` |
 | `autoreview.service`, `autoreview-queue.service` and `.timer` | `~/.config/systemd/user/` |
 | Lingering of your user (`loginctl enable-linger`) | systemd-logind |
@@ -245,12 +245,10 @@ prints it; it goes on with:
    `pohunek plugin install runtime/packages/<agent>.tar.zst --catalog
    runtime/runtime-catalog.json --yes` from the daemon archive of the running
    pohunek release, downloaded and verified as in step 3.
-9. **Hooks.** `pohunek integration install --agent <agent>`, asked on its own
-   because pohunek has no dry run of it.
-10. **Agent profiles.** `autoreview profiles install --host local` with the
-    answers of step 7, including `--pohunek-timeout-seconds`
-    ([CLI](../../cli.md#autoreview-profiles-install)).
-11. **User service.** Prints the `match` and `trigger` lines of the policy,
+9. **Agent profiles.** `autoreview profiles install --host local` with the
+   answers of step 7, including `--pohunek-timeout-seconds`
+   ([CLI](../../cli.md#autoreview-profiles-install)).
+10. **User service.** Prints the `match` and `trigger` lines of the policy,
     writes `autoreview.service` (`serve`), `autoreview-queue.service` and
     `autoreview-queue.timer` (hourly, 08:00 to 20:00) with the secrets file as
     their `EnvironmentFile`, and runs `systemctl --user daemon-reload`, `enable`
@@ -259,10 +257,18 @@ prints it; it goes on with:
     only after its own question. When the running service does not run the
     installed autoreview binary (this run or an earlier one replaced it), it is
     restarted, after a question.
-12. **Lingering.** Without it, systemd stops pohunek and autoreview when you log
+11. **Lingering.** Without it, systemd stops pohunek and autoreview when you log
     out and starts them only at the next login.
 
-On a Mac, steps 11 and 12 are one step, **launchd agents**. When both agent
+The script installs no agent hooks, because autoreview does not need them. On a
+host where hooks were installed earlier, pohunek 0.46 or later adds a `hook`
+warning to each session. `pohunek integration status --agent <agent>` shows the
+installed hooks and `pohunek integration uninstall --agent <agent>` removes
+them. The agent's config home is shared, so first make sure that no other
+session of that user relies on them; see
+[session start failures](../runbooks/troubleshooting.md#session-start-failures).
+
+On a Mac, steps 10 and 11 are one step, **launchd agents**. When both agent
 files hold the text of this run, the review agent runs and the queue agent is
 loaded, the step changes nothing, except after an install of autoreview or when
 the running service started before the installed binary changed: then it asks
@@ -321,7 +327,7 @@ A third run with the same `--dir` on the finished setup prints every step as
 | 0 | Done, nothing to change, a dry run, or the stop after the configuration was written | After that stop: edit the policy, fill the secrets file, run the script again |
 | 1 | A bad flag or an empty answer; on a Mac also a `--dir` in a folder that privacy protection closes | Run again with the flag or the answer, or with a `--dir` outside those folders |
 | 2 | A platform the release archives do not cover | Install pohunek by hand; the script supports Linux `x86_64`, and macOS 14 or newer on Apple Silicon |
-| 3 | A missing tool or condition, or a path that pohunek refuses ([before you start](#before-you-start)) | Do what the message names after `;` and each listed path names (`chmod go-w <path>` for a writable one), then run again. The hooks step stops the same way, with pohunek's reason, when pohunek refuses the config home it uses for an agent. On a Mac also bash 3.2, a relative `XDG_RUNTIME_DIR`, an XDG home in a folder that privacy protection closes, no Python 3.11 on the daemon's search path (`pohunek service refresh-path`), or a `config.yaml` without a `log:` section (the message prints the block to add) |
+| 3 | A missing tool or condition, or a path that pohunek refuses ([before you start](#before-you-start)) | Do what the message names after `;` and each listed path names (`chmod go-w <path>` for a writable one), then run again. On a Mac also bash 3.2, a relative `XDG_RUNTIME_DIR`, an XDG home in a folder that privacy protection closes, no Python 3.11 on the daemon's search path (`pohunek service refresh-path`), or a `config.yaml` without a `log:` section (the message prints the block to add) |
 | 4 | You declined a step, or stdin is not a terminal | Nothing of that step changed; run again in a terminal |
 | 5 | A download, its checksum or its attestation failed | Check the network and the release; never install an archive that failed |
 | 6 | A pohunek command failed | Read pohunek's message above it; `pohunek doctor` and the pohunek install guide help. When its installer lists live sessions that an upgrade would not carry over, end them (`pohunek session list` shows them) and run the script again, or download and verify the daemon archive by hand as the pohunek install guide describes and run its `packaging/install-daemon.sh --accept-runtime-loss`; the temporary copy that its message names is removed when the script exits |
