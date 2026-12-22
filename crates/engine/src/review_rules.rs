@@ -5,7 +5,7 @@
 use autoreview_policy::{ReviewRules, match_glob};
 
 use crate::error::Error;
-use crate::model::{Artifact, Finding, LinkedIssues, ReviewRulesOutcome};
+use crate::model::{Artifact, Finding, LinkedIssues, PullRequestText, ReviewRulesOutcome};
 use crate::protocol::request::{go_json, request_invalid};
 use crate::publish::render::head_prefix;
 
@@ -31,6 +31,8 @@ const VERIFIER_SENTENCE: &str = concat!(
 /// The data besides the discussion that a reviewer request may carry.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RequestSections<'a> {
+    /// The title and description of the pull request.
+    pub(crate) text: Option<&'a PullRequestText>,
     /// The issues the pull request closes, for a pipeline with an intent check.
     pub(crate) linked: Option<&'a LinkedIssues>,
     /// The rules of the base `REVIEW.md`, for a pipeline that reads them.

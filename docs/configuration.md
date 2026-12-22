@@ -419,7 +419,7 @@ the bounds on an agy result itself.
 | `min_summary_characters`, `max_summary_characters` | Summary length; stated to the reviewer |
 | `max_title_characters`, `max_body_characters` | Finding title and body |
 | `max_discussion_characters` | Discussion of earlier findings handed to a re-review |
-| `max_issue_characters` | Titles and bodies of the issues a pull request closes, handed to the reviewers of a pipeline with `intent_check: issues` ([policy](policy.md#pipelines)); a longer text is cut and marked |
+| `max_issue_characters` | Titles and bodies of the issues a pull request closes, handed to the reviewers of a pipeline with `intent_check: issues` ([policy](policy.md#pipelines)); a longer text is cut and marked. A separate budget of the same size bounds the title and description of the pull request, which every reviewer request carries |
 | `max_review_rules_bytes` | Size of the `REVIEW.md` that a pipeline with `repository_review_rules: read` reads from the base commit ([policy](policy.md#pipelines)); a larger file fails the review with `review_rules_too_large`. Every adapter profile's `--maximum-input-bytes` must stay at least 7 times this value plus the prompt, because JSON escaping can make one byte of the text 7 bytes of the request |
 | `max_path_characters`, `max_test_characters` | Path and test entry |
 | `excerpt_characters` | Length of finding excerpts in notifications |

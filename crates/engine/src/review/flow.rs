@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use super::input::{
     ArtifactOutcome, RenderOutcome, SLOT_STATE_PREFIX, STATE_CREDENTIAL, STEP_COMMENTABLE,
     STEP_DISCUSSION, STEP_HUMAN_REVIEW, STEP_LINKED_ISSUES, STEP_PLAN, STEP_PUBLISHED_AT,
-    STEP_RENDERED, SlotState, validate_input,
+    STEP_PULL_REQUEST_TEXT, STEP_RENDERED, SlotState, validate_input,
 };
 use super::sessions::{Review, ReviewerSlot, StepFailure, is_shutdown};
 use crate::discovery::poll::live;
@@ -30,7 +30,7 @@ use crate::messages::{
 };
 use crate::model::{
     Artifact, Discussion, LinkedIssues, Outcome, PublishResult, PublishedRecord, PullRequest,
-    ReviewInput, ReviewOutcome,
+    PullRequestText, ReviewInput, ReviewOutcome,
 };
 use crate::prior::settle_prior;
 use crate::protocol::codex::new_nonce;
@@ -42,6 +42,7 @@ use crate::publish::plan::{PublicationPlan, blocking_count, plan_publication, pu
 use crate::publish::render::{
     HumanReviewFacts, RenderSettings, human_review_signals, render_review,
 };
+use crate::pull_request_text::bound_text;
 use crate::review_rules::apply_skip;
 use crate::store::{RESULT_SUCCESS, ReviewStep, StepOutcome, StoredReview};
 use crate::verify::{apply_verification, claims_of, verifier_reviewer};
@@ -123,6 +124,7 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
             slots: Vec::new(),
             verifier: None,
             discussion: Discussion::default(),
+            text: None,
             linked: None,
             rules: None,
             guard: None,
@@ -153,6 +155,10 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
                 Ok(discussion) => review.discussion = discussion,
                 Err(failure) => return review.fail_step(failure).await,
             }
+        }
+        // An adopted hand-off runs no reviewer, so it reads no title or description.
+        if !review.input.adopts_handoff() {
+            review.text = Some(review.pull_request_text().await?);
         }
         // An adopted hand-off runs no reviewer, so it reads no issue.
         if review.input.rule.pipeline.intent_check == IntentCheck::Issues
@@ -259,6 +265,53 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
 }
 
 impl<I: Integrations, C: Clock> Review<'_, I, C> {
+    /// Reads the title and description of the pull request once per review, bounded.
+    ///
+    /// A failed read never fails the review: a transient error gets the step retries, then the
+    /// review stores the text as unread and logs it once. A shutdown stores nothing, so the
+    /// resumed review reads again.
+    ///
+    /// # Errors
+    ///
+    /// Returns the shutdown error, or the error of the store.
+    async fn pull_request_text(&self) -> Result<PullRequestText, Error> {
+        let store = &self.engine.store;
+        let stored = live(&self.cancel).and_then(|()| {
+            store.load_step::<PullRequestText>(&self.workflow_id, STEP_PULL_REQUEST_TEXT)
+        })?;
+        if let Some(stored) = stored {
+            return Ok(stored);
+        }
+        // A budget of its own, so the closed issues keep all of theirs.
+        let max_characters = self.engine.config.max_issue_characters;
+        let read = self
+            .fresh(STEP_PULL_REQUEST_TEXT, || {
+                let integration = &*self.engine.integration;
+                let (cancel, credential) = (&self.cancel, self.credential());
+                let pull_request = &self.input.pull_request;
+                async move {
+                    (integration.read_pull_request_text(cancel, credential?, pull_request)).await
+                }
+            })
+            .await;
+        let text = match read {
+            Ok(text) => bound_text(text, max_characters),
+            Err(err) if is_shutdown(&err) => return Err(err),
+            Err(err) => {
+                tracing::warn!(
+                    review_id = %self.input.pull_request.review_id(),
+                    workflow_id = %self.workflow_id,
+                    code = error_code(&err),
+                    "pull request title and description could not be read"
+                );
+                PullRequestText::default()
+            }
+        };
+        live(&self.cancel)?;
+        store.save_step(&self.workflow_id, STEP_PULL_REQUEST_TEXT, &text)?;
+        Ok(text)
+    }
+
     /// Reads the issues that the pull request closes once per review, bounded by the limit.
     ///
     /// A failed read never fails the review: a transient error gets the step retries, then the

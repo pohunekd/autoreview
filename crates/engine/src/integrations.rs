@@ -18,7 +18,7 @@ use crate::config::{Credential, HostHooksChoice};
 use crate::error::Error;
 use crate::model::{
     CandidateList, Decision, Discussion, HostCapacity, LinkedIssues, PriorFinding, ProjectRoute,
-    PublishResult, PullRequest, SessionIdentity,
+    PublishResult, PullRequest, PullRequestText, SessionIdentity,
 };
 use crate::notify::Notification;
 
@@ -427,6 +427,17 @@ pub trait Integrations {
         credential: &Credential,
         pull_request: &PullRequest,
     ) -> impl Future<Output = Result<LinkedIssues, Error>> + Send;
+
+    /// Reads the title and description of `pull_request`, uncut; a missing description is empty.
+    ///
+    /// It reads with `credential`'s token. A response that GitHub answers only in part is an
+    /// error.
+    fn read_pull_request_text(
+        &self,
+        cancel: &CancellationToken,
+        credential: &Credential,
+        pull_request: &PullRequest,
+    ) -> impl Future<Output = Result<PullRequestText, Error>> + Send;
 
     /// Reads the files that `head` changes against `base`, as the three-dot compare shows them.
     ///

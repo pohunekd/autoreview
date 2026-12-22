@@ -158,7 +158,10 @@ default:
   groups (supplementary ones included) and ACLs count as the kernel counts them.
   The path is kept as given, so a link that a self-updating agent moves is
   followed at each run.
-- `--maximum-input-bytes`: the largest request the adapter accepts. A re-review
+- `--maximum-input-bytes`: the largest request the adapter accepts. Every
+  reviewer request also carries the title and description of the pull request,
+  up to `limits.max_issue_characters` characters and up to 7 bytes each, so a
+  profile with a tight limit needs a higher value. A re-review
   request also carries the prior findings and the discussion (bounded by
   `limits.max_discussion_characters`), and on a pipeline with
   `intent_check: issues` every reviewer and verifier request carries the closed

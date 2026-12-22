@@ -68,7 +68,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         if let Some(stored) = loaded {
             return Ok(stored);
         }
-        let RequestSections { linked, rules } = self.sections();
+        let RequestSections { linked, rules, .. } = self.sections();
         let prompt = build_verifier_request(&self.input, claims, &self.discussion, linked, rules)
             .map_err(StepFailure::without_run)?;
         let Some(slot) = self.verifier.as_mut() else {

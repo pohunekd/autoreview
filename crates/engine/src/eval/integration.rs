@@ -24,7 +24,7 @@ use crate::integrations::{
 };
 use crate::model::{
     CandidateList, Discussion, HostCapacity, LinkedIssues, PriorFinding, ProjectRoute,
-    PublishResult, PullRequest, SessionIdentity,
+    PublishResult, PullRequest, PullRequestText, SessionIdentity,
 };
 use crate::notify::Notification;
 
@@ -402,6 +402,17 @@ impl<I: Integrations + Send + Sync> Integrations for EvalIntegration<I> {
     ) -> Result<LinkedIssues, Error> {
         self.inner
             .list_closing_issues(cancel, credential, pull_request)
+            .await
+    }
+
+    async fn read_pull_request_text(
+        &self,
+        cancel: &CancellationToken,
+        credential: &Credential,
+        pull_request: &PullRequest,
+    ) -> Result<PullRequestText, Error> {
+        self.inner
+            .read_pull_request_text(cancel, credential, pull_request)
             .await
     }
 

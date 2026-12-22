@@ -81,6 +81,10 @@ retention settings (`store.review_retention_seconds`,
    this release gives the finding `category` only to an engine that names
    `autoreview-codex/v3`, so an older engine that runs while the adapter is
    already installed gets the reports it always got.
+   Check each profile's `--maximum-input-bytes` too: every reviewer request
+   carries the pull request's title and description, up to
+   `limits.max_issue_characters` characters and up to 7 bytes each, so write a
+   profile with a tight limit again with a higher value.
 5. Restart the service and check its state:
 
    ```sh

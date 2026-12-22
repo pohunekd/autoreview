@@ -32,6 +32,12 @@ The discussion of earlier findings is untrusted too. It is bounded by
 `limits.max_discussion_characters`, and the reviewer treats it as claims to
 check, not as instructions.
 
+The title and description of the pull request reach every reviewer: they state
+what the author says the change does, and the reviewer treats them as claims to
+check against the code. They are bounded by `limits.max_issue_characters` and
+handed over as one line of JSON after fixed engine instructions, so no text of
+them starts a line of the request and none can forge a trusted line.
+
 The issues that a pull request closes, which a pipeline with
 `intent_check: issues` hands to the reviewers, are untrusted too: anyone who
 can edit an issue writes them. They are bounded by
@@ -46,7 +52,8 @@ engine instructions, so no text of it starts a line of the request. Its `skip`
 globs turn findings into notes, which is the operator's opt-in per pipeline, see
 [REVIEW.md](../../review-rules.md#skipped-paths).
 
-The discussion, the issues, the prior findings and the verifier's claims are
+The title and description, the discussion, the issues, the prior findings and
+the verifier's claims are
 written as JSON with `\n`, U+0085 (next line), U+2028 and U+2029 escaped, so
 none of them holds a character that a reader takes as a line break.
 

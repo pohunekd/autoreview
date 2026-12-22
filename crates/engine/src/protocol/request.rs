@@ -11,6 +11,7 @@ use crate::error::{Error, error_code};
 use crate::intent::reviewer_section;
 use crate::model::{Discussion, PullRequest, ReviewInput};
 use crate::protocol::codex::NONCE_LINE_PREFIX;
+use crate::pull_request_text;
 use crate::review_rules::{RequestSections, rules_section};
 
 /// Protocol name that the request of a claude-structured reviewer or verifier carries.
@@ -73,15 +74,16 @@ const RETRY_INSTRUCTIONS: [(&str, &str); 1] = [(
 /// the output limits of `cfg` and carry the prior findings with the discussion, which both
 /// protocols settle. A run after the run that `refused` ended gets the retry instruction of
 /// that check after the limits; the first run passes `None`. A codex-envelope prompt carries
-/// `nonce` on its nonce line; a claude-structured request does not use it. `linked` is set
-/// for a pipeline with an intent check and adds its section after the prior findings.
+/// `nonce` on its nonce line; a claude-structured request does not use it. The sections of
+/// `sections` follow the prior findings: the pull request title and description, the closed
+/// issues of a pipeline with an intent check and the repository review rules.
 ///
 /// # Errors
 ///
 /// Returns `review_protocol_invalid` for a protocol without a request format,
 /// `embedded_asset_invalid` when the schema is not JSON or has no summary object, and
-/// `review_request_invalid` when the prior findings, the discussion or the issues cannot be
-/// encoded.
+/// `review_request_invalid` when the prior findings, the discussion or the data of a section
+/// cannot be encoded.
 pub(crate) fn build_reviewer_request(
     cfg: &Config,
     input: &ReviewInput,
@@ -96,6 +98,8 @@ pub(crate) fn build_reviewer_request(
         limits.push_str("\n\n");
         limits.push_str(retry);
     }
+    let text = pull_request_text::reviewer_section(sections.text)?;
+    let text = text.as_deref();
     let intent = reviewer_section(sections.linked)?;
     let intent = intent.as_deref();
     let base_sha = &input.pull_request.base_sha;
@@ -103,7 +107,7 @@ pub(crate) fn build_reviewer_request(
         .map(|rules| rules_section(rules, base_sha, false))
         .transpose()?;
     let rules = rules.as_deref();
-    let sections = [intent, rules];
+    let sections = [text, intent, rules];
     match reviewer.protocol {
         Protocol::ClaudeStructured => {
             let schema = review_schema(cfg)?;
@@ -503,6 +507,7 @@ mod tests {
             let sections = RequestSections {
                 linked: Some(&issues),
                 rules: Some(&rules),
+                ..RequestSections::default()
             };
             let raw =
                 build_reviewer_request(&cfg, &input, reviewer, &discussion, sections, NONCE, None)

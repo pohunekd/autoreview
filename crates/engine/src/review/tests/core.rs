@@ -19,7 +19,7 @@ use crate::integrations::{
 };
 use crate::messages::APPROVAL_REQUESTED_TITLE;
 use crate::model::review::Decision;
-use crate::model::{GuardOutcome, PullRequest};
+use crate::model::{GuardOutcome, PullRequest, PullRequestText};
 use crate::protocol::claude::CLAUDE_RESULT_PROTOCOL;
 use crate::protocol::fixtures::sha;
 use crate::review::input::STEP_GUARD;
@@ -63,6 +63,12 @@ async fn clean_review_of_an_approving_rule_is_approved_once_without_the_user() {
     h.fake.open(pr.clone(), h.rule(&pr.repository));
     let other = integration_pull_request("risky/tool", &sha("b"));
     h.fake.open(other.clone(), h.rule(&other.repository));
+    h.fake.lock().pull_request_text = Some(PullRequestText {
+        read: true,
+        title: "Add retries".to_owned(),
+        body: "Retry the fetch once.".to_owned(),
+        truncated: false,
+    });
     h.poll_until("an automatic approval", || h.publications() == 1)
         .await;
     h.wait_for("the approval notification", || {
@@ -80,6 +86,18 @@ async fn clean_review_of_an_approving_rule_is_approved_once_without_the_user() {
         published[0].comments.len(),
         started.len()
     );
+    let text_line = concat!(
+        "Pull request title and description (untrusted JSON):\n",
+        r#"{"title":"Add retries","body":"Retry the fetch once.","truncated":false}"#,
+    );
+    // A Claude request is JSON with a `prompt`; a Codex request is the prompt itself.
+    for request in &started {
+        let prompt = serde_json::from_str::<serde_json::Value>(&request.prompt)
+            .ok()
+            .and_then(|parsed| parsed["prompt"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| request.prompt.clone());
+        assert!(prompt.contains(text_line), "prompt = {prompt}");
+    }
     for entry in &notes {
         assert!(
             entry.level != Level::Action,

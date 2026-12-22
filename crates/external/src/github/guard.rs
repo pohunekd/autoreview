@@ -1,4 +1,5 @@
-//! The read of the pull request texts that a rule's text guard scans.
+//! The read of the pull request texts that a rule's text guard scans, and of the title and
+//! description that the reviewers read.
 //!
 //! Only the fields the guard names are read, in field order, so the byte bound cuts the later
 //! kinds first. Every list is paged until it ends, the bound is reached or the page limit stops
@@ -11,7 +12,7 @@ use std::collections::BTreeSet;
 use autoreview_engine::config::Credential;
 use autoreview_engine::error::Error;
 use autoreview_engine::integrations::{GuardText, GuardTexts};
-use autoreview_engine::model::PullRequest;
+use autoreview_engine::model::{PullRequest, PullRequestText};
 use autoreview_go_compat::null_default;
 use autoreview_guard::FieldKind;
 use serde::Deserialize;
@@ -320,6 +321,24 @@ fn take_entry(list: List, entry: Node, login: &str, read: &mut GuardRead) -> Res
 }
 
 impl GitHub {
+    /// Reads the title and description of `pull_request` with `credential`, uncut.
+    pub(crate) async fn pull_request_text(
+        &self,
+        cancel: &CancellationToken,
+        credential: &Credential,
+        pull_request: &PullRequest,
+    ) -> Result<PullRequestText, Error> {
+        let args = guard_args(pull_request, GRAPHQL_GUARD_TEXT, "");
+        let output = self.github::<()>(cancel, credential, &args, None).await?;
+        let node = decode_pull_node(&output)?;
+        Ok(PullRequestText {
+            read: true,
+            title: node.title,
+            body: node.body,
+            truncated: false,
+        })
+    }
+
     /// Reads the texts of `fields` for the text guard, bounded by `max_bytes`.
     ///
     /// Each list is paged until it ends or the bound stops it. The page limit, the bound, a

@@ -34,7 +34,9 @@ use crate::messages::{
 };
 use crate::model::ReviewRulesOutcome;
 use crate::model::review::milliseconds;
-use crate::model::{Discussion, GuardOutcome, LinkedIssues, PullRequest, ReviewInput, RunLimits};
+use crate::model::{
+    Discussion, GuardOutcome, LinkedIssues, PullRequest, PullRequestText, ReviewInput, RunLimits,
+};
 use crate::notify::Notification;
 use crate::review_rules::RequestSections;
 use crate::store::{RESULT_FAILURE, ReviewStep, StepOutcome, StepRun};
@@ -187,6 +189,8 @@ pub(crate) struct Review<'a, I, C> {
     pub(crate) verifier: Option<ReviewerSlot>,
     /// What the reviewers of a review with prior findings read.
     pub(crate) discussion: Discussion,
+    /// The title and description of the pull request, read for the reviewers.
+    pub(crate) text: Option<PullRequestText>,
     /// The issues the pull request closes, read for a pipeline with an intent check.
     pub(crate) linked: Option<LinkedIssues>,
     /// The outcome of the read of the base `REVIEW.md`, for a pipeline that reads it.
@@ -203,6 +207,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
     /// Returns what the request sections of this review carry besides the discussion.
     pub(crate) fn sections(&self) -> RequestSections<'_> {
         RequestSections {
+            text: self.text.as_ref(),
             linked: self.linked.as_ref(),
             rules: self
                 .rules

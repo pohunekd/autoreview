@@ -34,8 +34,8 @@ pub use review::{
     ApprovalDecision, ApprovalResult, ApproveRequest, Artifact, AwaitRecord, Decision, Discussion,
     DiscussionComment, DiscussionThread, FindingCheck, GuardOutcome, GuardSignal, IntentOutcome,
     LinkedIssue, LinkedIssues, Outcome, PollResult, PriorCheck, PriorResult, PriorVerdict,
-    PublishResult, PublishedRecord, ResolveRequest, ResolveResult, RetryRequest, RetryResult,
-    ReviewOutcome, ReviewRulesOutcome, SessionIdentity, Verification, prior_key,
+    PublishResult, PublishedRecord, PullRequestText, ResolveRequest, ResolveResult, RetryRequest,
+    RetryResult, ReviewOutcome, ReviewRulesOutcome, SessionIdentity, Verification, prior_key,
 };
 #[doc(inline)]
 pub use review_request::{RequestStatus, RequestedReviewer, request_status, team_listed};
