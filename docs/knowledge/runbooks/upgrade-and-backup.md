@@ -205,7 +205,9 @@ Roll back only with a backup taken before the upgrade:
    `notify.routes.guidance_suggested` for a release before guidance
    suggestions, or `schedule.signal_check_interval_seconds` for a release before
    the dismissed-review and reaction signals, or `limits.max_review_rules_bytes`
-   for a release before the repository review rules. An earlier release opens a store
+   for a release before the repository review rules, or
+   `github.credentials.review_teams` for a release before team review requests.
+   An earlier release opens a store
    that holds the signal table and ignores it; a finding it prunes leaves a
    signal row that the next prune of this release deletes. On a converted
    deployment, remove the matching `HERMES_PR_REVIEW_*` variable too, or run
