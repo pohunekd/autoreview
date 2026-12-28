@@ -352,9 +352,12 @@ pub(crate) async fn find_session(
     cancel: &CancellationToken,
     request: &SessionRequest,
 ) -> Result<Lookup, Error> {
-    let output =
-        pohunek_call(config, cancel, &request_session_list_arguments(&request.route.host, request))
-            .await?;
+    let output = pohunek_call(
+        config,
+        cancel,
+        &request_session_list_arguments(&request.route.host, request),
+    )
+    .await?;
     lookup_from_output(&output, request)
 }
 
