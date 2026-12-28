@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use autoreview_guard::{FieldKind, Lexicon};
 use autoreview_policy::{GuardField, Level, OnSuspect, Rule, RuleGuard};
@@ -503,6 +504,119 @@ async fn head_checkout_starts_only_where_the_host_skips_the_checkouts_hooks() {
             && open == 0,
         "sessions={sessions:?} head={:?} open={open}",
         review_failures(&h, &head)
+    );
+    h.stop_engine().await;
+}
+
+/// A session left by a timed out start is removed when the reviewer finishes if the host
+/// answers again, and is reported once after the last cleanup try when it never does (#623).
+#[tokio::test]
+async fn orphaned_start_cleanup_is_retried_and_reported_once_after_the_last_try() {
+    let mut h = start_harness(|_| {}).await;
+    {
+        let mut state = h.fake.lock();
+        state.start_failure_leaves_session = true;
+        state.finding_sessions = true;
+    }
+
+    // D1: the immediate try fails; the host answers again before the reviewer finishes.
+    let first = integration_pull_request("claude/base", &sha("a"));
+    let fake = Arc::clone(&h.fake);
+    h.set_output(move |request| {
+        fake.lock().keeping_sessions = false;
+        reviewer_output(Vec::new())(request)
+    });
+    {
+        let mut state = h.fake.lock();
+        state.keeping_sessions = true;
+        state
+            .start_failures
+            .push_back(("pohunek_request_failed".to_owned(), false));
+    }
+    h.fake.open(first.clone(), h.rule(&first.repository));
+    h.poll_until("the review after the orphan removal", || {
+        h.publications() == 1
+    })
+    .await;
+    let (_, notes, started, open) = h.fake.snapshot();
+    let orphan_fragment = "Pohunek may have started reviewer session";
+    assert!(
+        started.len() == 1
+            && started[0].start == 2
+            && count_notes(&notes, Level::Action, orphan_fragment) == 0
+            && count_notes(
+                &notes,
+                Level::Action,
+                "Pohunek could not remove reviewer sessions"
+            ) == 0
+            && open == 0,
+        "the orphaned session must be removed at the slot cleanup: started={started:?} notes={notes:?} open={open}"
+    );
+
+    // D2: every try fails, so the orphan is reported once after the slot cleanup tries.
+    let second = integration_pull_request("claude/base", &sha("c"));
+    let workflow_id = second.workflow_id(0);
+    let fake = Arc::clone(&h.fake);
+    let attempts_before = Arc::new(AtomicUsize::new(0));
+    let notes_before = Arc::new(AtomicUsize::new(0));
+    let observed_attempts = Arc::clone(&attempts_before);
+    let observed_notes = Arc::clone(&notes_before);
+    let observed_workflow = workflow_id.clone();
+    h.set_output(move |request| {
+        let state = fake.lock();
+        let orphan_id = state.sessions.iter().find_map(|(id, live)| {
+            (live.workflow_id == observed_workflow && live.run == 1 && live.start == 1)
+                .then(|| id.clone())
+        });
+        let attempts = orphan_id
+            .and_then(|id| state.removal_attempts.get(&id).copied())
+            .unwrap_or_default();
+        observed_attempts.store(attempts, Ordering::SeqCst);
+        observed_notes.store(
+            count_notes(&state.notes, Level::Action, orphan_fragment),
+            Ordering::SeqCst,
+        );
+        drop(state);
+        reviewer_output(Vec::new())(request)
+    });
+    {
+        let mut state = h.fake.lock();
+        state.keeping_sessions = true;
+        state
+            .start_failures
+            .push_back(("pohunek_request_failed".to_owned(), false));
+    }
+    h.fake.open(second.clone(), h.rule(&second.repository));
+    h.poll_until("the review whose orphaned session stays", || {
+        h.publications() == 2
+    })
+    .await;
+    let (attempts, notes) = {
+        let state = h.fake.lock();
+        let orphan_id = state
+            .sessions
+            .iter()
+            .find_map(|(id, live)| {
+                (live.workflow_id == workflow_id && live.run == 1 && live.start == 1)
+                    .then(|| id.clone())
+            })
+            .expect("the orphaned session stays on the host");
+        let attempts = state
+            .removal_attempts
+            .get(&orphan_id)
+            .copied()
+            .unwrap_or_default();
+        (attempts, state.notes.clone())
+    };
+    let expected = 1 + usize::try_from(h.config().session_cleanup_attempts)
+        .expect("the cleanup attempt limit fits usize");
+    assert!(
+        attempts_before.load(Ordering::SeqCst) == 1
+            && notes_before.load(Ordering::SeqCst) == 0
+            && attempts == expected
+            && count_notes(&notes, Level::Action, orphan_fragment) == 1,
+        "attempts before={} after={attempts} expected={expected} notes={notes:?}",
+        attempts_before.load(Ordering::SeqCst)
     );
     h.stop_engine().await;
 }

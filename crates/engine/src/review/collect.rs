@@ -127,7 +127,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         for id in ids {
             if let Some(slot) = self.slot(*id)
                 && done(slot)
-                && slot.state.session.is_some()
+                && slot.state.has_open_sessions()
             {
                 finished.push(*id);
             }
