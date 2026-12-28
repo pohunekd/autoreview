@@ -20,7 +20,7 @@ use autoreview_go_compat::{null_default, null_entries};
 use autoreview_schedule::diagnostic::{
     SessionLoss, SessionWarning, fetch_failure, head_fetch_failure,
 };
-use autoreview_schedule::metadata::{WorkSession, metadata_args};
+use autoreview_schedule::metadata::{WorkSession, metadata_args, work_link_id};
 use autoreview_schedule::scheduler::HEAD_FETCH_MISMATCH;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -139,6 +139,22 @@ pub(crate) enum Lookup {
 /// Returns the argument list of `session list` on `host`.
 pub(crate) fn session_list_arguments(host: &str) -> Vec<String> {
     pohunek_arguments(host, &["session", "list", "--json"])
+}
+
+/// Returns the argument list of `session list` on `host` filtered to the pull request of
+/// `request`.
+///
+/// The daemon applies the filter, so the answer of a remote host stays within the client's
+/// read limit when the host knows many sessions.
+pub(crate) fn request_session_list_arguments(host: &str, request: &SessionRequest) -> Vec<String> {
+    let pull_request = &request.pull_request;
+    let mut arguments = session_list_arguments(host);
+    arguments.push("--meta-eq".to_owned());
+    arguments.push(format!(
+        "work.link.id={}",
+        work_link_id(&pull_request.repository, pull_request.number)
+    ));
+    arguments
 }
 
 /// Returns the argument list of `session new` for the reviewer session of `request`.
@@ -336,7 +352,9 @@ pub(crate) async fn find_session(
     cancel: &CancellationToken,
     request: &SessionRequest,
 ) -> Result<Lookup, Error> {
-    let output = pohunek_call(config, cancel, &session_list_arguments(&request.route.host)).await?;
+    let output =
+        pohunek_call(config, cancel, &request_session_list_arguments(&request.route.host, request))
+            .await?;
     lookup_from_output(&output, request)
 }
 

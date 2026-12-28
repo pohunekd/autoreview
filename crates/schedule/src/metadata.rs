@@ -59,6 +59,11 @@ pub fn is_valid_session_group(group: &str) -> bool {
     }
 }
 
+/// Returns the `work.link.id` metadata value of a pull request, `owner/name#number`.
+pub fn work_link_id(repository: &str, number: i64) -> String {
+    format!("{repository}#{number}")
+}
+
 /// Returns the `session new --meta` arguments for `session` in a fixed order.
 ///
 /// A head branch that is not a plain ref name is omitted; the link id alone joins the
@@ -95,7 +100,7 @@ pub fn metadata_args(session: &WorkSession, group: &str) -> Result<Vec<String>, 
     push("work.link.kind", "pull_request");
     push(
         "work.link.id",
-        &format!("{}#{}", session.repository, session.number),
+        &work_link_id(&session.repository, session.number),
     );
     push("work.link.url", &session.url);
     if is_metadata_branch(&session.head_branch) && !session.head_branch.contains("..") {
