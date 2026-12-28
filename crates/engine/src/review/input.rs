@@ -618,7 +618,6 @@ mod tests {
         );
     }
 
-    // A retarget supersedes the running review; an unknown base branch does not (#279).
     // A slot state stored by 0.12.0 keeps its shape; a slot without orphans stays byte-identical.
     #[test]
     fn slot_state_reads_without_orphans_and_omits_them() {
@@ -635,6 +634,7 @@ mod tests {
         );
     }
 
+    // A retarget supersedes the running review; an unknown base branch does not (#279).
     #[test]
     fn still_wanted_refuses_only_a_known_base_branch_change() {
         let expected = test_pull_request(1);
