@@ -66,6 +66,7 @@ fn first_state() -> SlotState {
         session: None,
         result: None,
         verification: None,
+        orphans: Vec::new(),
     }
 }
 

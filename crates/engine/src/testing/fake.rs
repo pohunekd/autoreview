@@ -178,6 +178,10 @@ pub(crate) struct FakeState {
     pub(crate) fetch_ref_failures: usize,
     /// Whether every session removal fails, so a session stays open.
     pub(crate) keeping_sessions: bool,
+    /// Whether a failed start leaves the session on the host, as a lost answer does.
+    pub(crate) start_failure_leaves_session: bool,
+    /// Removal attempts of each session, by session ID.
+    pub(crate) removal_attempts: BTreeMap<String, usize>,
     /// Whether a session lookup finds the live session that carries the request's name.
     pub(crate) finding_sessions: bool,
     /// The hook report of every host; `None` reports the switch and no host script.
@@ -572,6 +576,11 @@ impl Integrations for FakeIntegration {
                     reviewer_id: request.reviewer.id.clone(),
                 })
             } else if let Some((code, permanent)) = state.start_failures.pop_front() {
+                if state.start_failure_leaves_session {
+                    state.next_session += 1;
+                    let id = format!("s-{}", state.next_session);
+                    state.sessions.insert(id, request.clone());
+                }
                 let fetched = (code == HEAD_FETCH_MISMATCH && !state.fetched_head.is_empty()).then(
                     || -> BoxError {
                         let start =
@@ -665,6 +674,10 @@ impl Integrations for FakeIntegration {
             )));
         }
         let mut state = self.lock();
+        *state
+            .removal_attempts
+            .entry(session.session_id.clone())
+            .or_insert(0) += 1;
         if state.keeping_sessions {
             return ready(Err(Error::workflow(WORKFLOW_FAILED, false, None)));
         }

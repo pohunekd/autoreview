@@ -235,9 +235,35 @@ pub(crate) struct SlotState {
     /// The checked result of the verifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verification: Option<VerifierResult>,
+    /// Starts whose session is not known to be the slot's session or gone.
+    ///
+    /// An entry is stored before its start is made and dropped when the session is the slot's
+    /// session, is gone, or its cleanup failure is reported. The slot's request names each
+    /// session with the entry's run and start.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) orphans: Vec<OrphanStart>,
 }
 
 autoreview_go_compat::object_only_serde!(SlotState);
+
+impl SlotState {
+    /// Reports whether the slot may still own a session on the host.
+    pub(crate) fn has_open_sessions(&self) -> bool {
+        self.session.is_some() || !self.orphans.is_empty()
+    }
+}
+
+/// A start whose session is not known to be the slot's session or gone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, remote = "Self")]
+pub(crate) struct OrphanStart {
+    /// The run of the start.
+    pub(crate) run: i64,
+    /// The start attempt of `run`.
+    pub(crate) start: i64,
+}
+
+autoreview_go_compat::object_only_serde!(OrphanStart);
 
 /// Stored outcome of combining the reviewer results.
 ///
@@ -294,7 +320,7 @@ mod tests {
         Pipeline, Protocol, Reviewer, Rule, Trigger, TriggerKind,
     };
 
-    use super::{still_wanted, validate_input};
+    use super::{SlotState, still_wanted, validate_input};
     use crate::error::error_code;
     use crate::model::ids::INPUT_VERSION;
     use crate::model::pull_request::{SCOPE_FULL, SCOPE_INCREMENTAL};
@@ -589,6 +615,22 @@ mod tests {
         assert!(
             validate_input(&input, "github.com").is_err(),
             "a prior finding whose key does not name it was accepted"
+        );
+    }
+
+    // A slot state stored by 0.12.0 keeps its shape; a slot without orphans stays byte-identical.
+    #[test]
+    fn slot_state_reads_without_orphans_and_omits_them() {
+        let old = concat!(
+            r#"{"run":2,"start":1,"session":{"host":"example-host","session_id":"s-1","#,
+            r#""worker_instance_id":"worker","runtime_generation":"1","reviewer_id":"opus"}}"#
+        );
+        let loaded: SlotState = serde_json::from_str(old).expect("a 0.12.0 slot state loads");
+        let encoded = serde_json::to_string(&loaded).expect("the slot state encodes");
+        assert_eq!(
+            (loaded.orphans.len(), encoded),
+            (0, old.to_owned()),
+            "a slot without orphans keeps the 0.12.0 shape"
         );
     }
 

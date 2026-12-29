@@ -319,6 +319,9 @@ removal up to `session.cleanup_max_attempts`, waiting
 `session.cleanup_retry_seconds` between attempts. A session that still cannot be
 removed raises `cleanup_manual`, and someone removes it by hand with
 `pohunek session rm`. Stored output is already safe, so the review continues.
+A start is recorded in the slot before it is made, so a session left by a start
+that was given up is removed when the reviewer finishes or the review stops, and
+`cleanup_manual` is raised for it only after the last try.
 
 Completed reviews are deleted after `store.review_retention_seconds`. Published
 decisions are kept for `store.published_retention_seconds`, because the next

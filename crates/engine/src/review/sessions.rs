@@ -17,8 +17,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::Instrument;
 
 use super::input::{
-    BACKEND_STEP_SEPARATOR, NOTIFY_STEP_PREFIX, SLOT_STATE_PREFIX, STATE_FETCHED_HEAD, SlotState,
-    still_wanted,
+    BACKEND_STEP_SEPARATOR, NOTIFY_STEP_PREFIX, OrphanStart, SLOT_STATE_PREFIX, STATE_FETCHED_HEAD,
+    SlotState, still_wanted,
 };
 use crate::config::Credential;
 use crate::discovery::poll::live;
@@ -144,6 +144,34 @@ fn first_workflow(err: &Error) -> Option<(&str, bool, Option<&BoxError>)> {
 /// Converts a duration to a wait; a negative duration waits zero.
 pub(super) fn wait_of(value: time::Duration) -> Duration {
     Duration::try_from(value).unwrap_or(Duration::ZERO)
+}
+
+/// Returns the error code of a failed cleanup, with the pohunek code when there is one.
+fn cleanup_code(err: &Error) -> String {
+    let mut code = error_code(err).to_owned();
+    if let Some(pohunek) = pohunek_error_code(err) {
+        code.push('/');
+        code.push_str(pohunek);
+    }
+    code
+}
+
+/// Adds the start attempts `starts` of `run` to `orphans` without duplicates.
+fn store_orphans(orphans: &mut Vec<OrphanStart>, run: i64, starts: impl IntoIterator<Item = i64>) {
+    for start in starts {
+        let orphan = OrphanStart { run, start };
+        if !orphans.contains(&orphan) {
+            orphans.push(orphan);
+        }
+    }
+}
+
+/// Returns the session request of `template` that names `orphan`.
+fn orphan_request(template: &SessionRequest, orphan: OrphanStart) -> SessionRequest {
+    let mut request = template.clone();
+    request.run = orphan.run;
+    request.start = orphan.start;
+    request
 }
 
 /// A persisted deadline, in the RFC 3339 UTC text form that stored rows use.
@@ -604,100 +632,188 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         ids
     }
 
-    /// Reports whether any slot still has an open session.
+    /// Reports whether any slot still has an open session or a stored orphan.
     pub(crate) fn sessions_open(&self) -> bool {
         self.slots
             .iter()
             .chain(self.verifier.iter())
-            .any(|slot| slot.state.session.is_some())
+            .any(|slot| slot.state.has_open_sessions())
     }
 
-    /// Removes the sessions of the slots `ids` with bounded attempts.
+    /// Runs a session cleanup until it succeeds or the attempt limit is reached.
+    ///
+    /// `try_once` returns `Ok(())` when the session is gone or the host has no such session. A
+    /// failed try is passed to `on_failure` with its attempt number. After the last failure the
+    /// last error is returned so the caller can report it; a shutdown is returned at once.
+    async fn retry_cleanup<F, Fut, L>(
+        &self,
+        mut try_once: F,
+        mut on_failure: L,
+    ) -> Result<Option<Error>, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<(), Error>>,
+        L: FnMut(i64, &Error),
+    {
+        let limits = self.limits().clone();
+        let mut last = None;
+        for attempt in 1..=limits.session_cleanup_attempts {
+            match try_once().await {
+                Ok(()) => return Ok(None),
+                Err(err) => {
+                    let err = self.interrupted(err);
+                    if is_shutdown(&err) {
+                        return Err(err);
+                    }
+                    on_failure(attempt, &err);
+                    last = Some(err);
+                    if attempt < limits.session_cleanup_attempts {
+                        self.sleep(wait_of(milliseconds(limits.session_cleanup_retry_ms)))
+                            .await?;
+                    }
+                }
+            }
+        }
+        Ok(last)
+    }
+
+    /// Drops `orphan` from slot `id` and stores the slot.
+    fn drop_orphan(&mut self, id: SlotId, orphan: OrphanStart) -> Result<(), Error> {
+        let Some(slot) = self.slot_mut(id) else {
+            return Ok(());
+        };
+        slot.state.orphans.retain(|stored| *stored != orphan);
+        let saved = slot.clone();
+        self.save_slot(&saved)
+    }
+
+    /// Removes the sessions of the slots `ids` and their stored orphans with bounded attempts.
     ///
     /// A session the host keeps is reported for manual removal and the review goes on: its
-    /// output is stored, so the session holds nothing.
+    /// output is stored, so the session holds nothing. Each orphan that stays after its last
+    /// try is reported once under its own key and dropped.
     pub(crate) async fn remove_sessions(&mut self, ids: &[SlotId]) -> Result<(), Error> {
         let limits = self.limits().clone();
+        let review_id = self.input.pull_request.review_id();
         let mut failures: Vec<SessionCleanupFailure> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         for id in ids {
-            let slot = match self.slot_mut(*id) {
-                Some(slot) => slot,
-                None => continue,
-            };
-            let Some(session) = slot.state.session.clone() else {
+            let Some((reviewer_id, run, session)) = self.slot(*id).map(|slot| {
+                (
+                    slot.reviewer.id.clone(),
+                    slot.state.run,
+                    slot.state.session.clone(),
+                )
+            }) else {
                 continue;
             };
-            names.push(format!("{}-{}", slot.reviewer.id, slot.state.run));
-            let mut code = String::new();
-            for attempt in 1..=limits.session_cleanup_attempts {
-                let integration = &*self.engine.integration;
-                let remove = integration
-                    .remove_session_confirmed(&self.cancel, &session)
-                    .await;
-                let remove = match remove {
-                    Ok(()) => Ok(()),
-                    Err(err) => Err(self.interrupted(err)),
-                };
-                match remove {
-                    Ok(()) => {
-                        code.clear();
-                        break;
-                    }
-                    Err(err) => {
-                        if is_shutdown(&err) {
-                            return Err(err);
-                        }
-                        code = error_code(&err).to_owned();
-                        if let Some(pohunek) = pohunek_error_code(&err) {
-                            code.push('/');
-                            code.push_str(pohunek);
-                        }
+            let Some(session) = session else {
+                continue;
+            };
+            names.push(format!("{reviewer_id}-{run}"));
+            let reviewer = session.reviewer_id.clone();
+            let integration = &*self.engine.integration;
+            let cancel = &self.cancel;
+            let cleanup = self
+                .retry_cleanup(
+                    || {
+                        let session = session.clone();
+                        async move { integration.remove_session_confirmed(cancel, &session).await }
+                    },
+                    |attempt, err| {
+                        let code = cleanup_code(err);
                         tracing::warn!(
-                            review_id = %self.input.pull_request.review_id(),
-                            reviewer = %session.reviewer_id,
+                            review_id = %review_id,
+                            reviewer = %reviewer,
                             session_id = %session.session_id,
                             host = %session.host,
                             attempt = attempt,
                             error_code = %code.as_str(),
                             "reviewer session cleanup failed"
                         );
-                        if attempt < limits.session_cleanup_attempts {
-                            self.sleep(wait_of(milliseconds(limits.session_cleanup_retry_ms)))
-                                .await?;
-                        }
-                    }
-                }
+                    },
+                )
+                .await?;
+            if let Some(err) = cleanup {
+                failures.push(SessionCleanupFailure {
+                    code: cleanup_code(&err),
+                    session,
+                });
             }
-            if !code.is_empty() {
-                failures.push(SessionCleanupFailure { session, code });
+            if let Some(slot) = self.slot_mut(*id) {
+                slot.state.session = None;
+                let saved = slot.clone();
+                self.save_slot(&saved)?;
             }
-            let slot = match self.slot_mut(*id) {
-                Some(slot) => slot,
-                None => continue,
+        }
+        if !failures.is_empty() {
+            names.sort();
+            let message = session_cleanup_failed_message(
+                &self.input.pull_request,
+                &failures,
+                limits.session_cleanup_attempts,
+            );
+            self.notify(
+                &format!("cleanup/{}", names.join(",")),
+                Event::CleanupManual,
+                &message,
+            )
+            .await?;
+        }
+        for id in ids {
+            let Some((orphans, template)) = self
+                .slot(*id)
+                .map(|slot| (slot.state.orphans.clone(), slot.request.clone()))
+            else {
+                continue;
             };
-            slot.state.session = None;
-            let saved = slot.clone();
-            self.save_slot(&saved)?;
+            for orphan in orphans {
+                let request = orphan_request(&template, orphan);
+                let reviewer = request.reviewer.id.clone();
+                let integration = &*self.engine.integration;
+                let cancel = &self.cancel;
+                let cleanup = self
+                    .retry_cleanup(
+                        || {
+                            let request = request.clone();
+                            async move {
+                                match integration.find_session(cancel, &request).await? {
+                                    Some(session) => {
+                                        integration.remove_session_confirmed(cancel, &session).await
+                                    }
+                                    None => Ok(()),
+                                }
+                            }
+                        },
+                        |attempt, err| {
+                            tracing::warn!(
+                                review_id = %review_id,
+                                reviewer = %reviewer,
+                                run = orphan.run,
+                                start = orphan.start,
+                                attempt = attempt,
+                                error_code = %error_code(err),
+                                diagnostic = %diagnostic(Some(err)),
+                                "orphaned reviewer session cleanup failed"
+                            );
+                        },
+                    )
+                    .await?;
+                if let Some(err) = cleanup {
+                    self.notify(
+                        &format!("orphan/{}/{}/{}", reviewer, orphan.run, orphan.start),
+                        Event::CleanupManual,
+                        &orphaned_session_message(&request, error_code(&err)),
+                    )
+                    .await?;
+                }
+                self.drop_orphan(*id, orphan)?;
+            }
         }
         if !self.sessions_open() {
             self.set_cleanup_pending(false)?;
         }
-        if failures.is_empty() {
-            return Ok(());
-        }
-        names.sort();
-        let message = session_cleanup_failed_message(
-            &self.input.pull_request,
-            &failures,
-            limits.session_cleanup_attempts,
-        );
-        self.notify(
-            &format!("cleanup/{}", names.join(",")),
-            Event::CleanupManual,
-            &message,
-        )
-        .await
+        Ok(())
     }
 
     /// Starts the session of slot `id`, retrying transient start failures inside the review.
@@ -717,13 +833,18 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         let mut start = state.start.max(1);
         while start <= limits.session_start_attempts {
             let attempt = start;
-            if let Some(slot) = self.slot_mut(id)
-                && slot.state.start != attempt
-            {
+            if let Some(slot) = self.slot_mut(id) {
+                let mut changed = slot.state.start != attempt;
                 slot.state.start = attempt;
-                let saved = slot.clone();
-                self.save_slot(&saved)?;
+                let stored = slot.state.orphans.len();
+                store_orphans(&mut slot.state.orphans, request.run, 1..=attempt);
+                changed |= slot.state.orphans.len() != stored;
+                if changed {
+                    let saved = slot.clone();
+                    self.save_slot(&saved)?;
+                }
             }
+            self.set_cleanup_pending(true)?;
             request.start = attempt;
             request.fetch_head = self.fetches_head(&request).await;
             let integration = &*self.engine.integration;
@@ -737,13 +858,19 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
             };
             match started {
                 Ok(session) => {
+                    let current = OrphanStart {
+                        run: request.run,
+                        start: attempt,
+                    };
                     if let Some(slot) = self.slot_mut(id) {
+                        slot.state.orphans.retain(|stored| *stored != current);
                         slot.state.session = Some(session);
                         let saved = slot.clone();
                         self.save_slot(&saved)?;
                     }
-                    self.set_cleanup_pending(true)?;
-                    return self.remove_orphaned_sessions(&request, attempt - 1).await;
+                    return self
+                        .remove_orphaned_sessions(id, &request, attempt - 1)
+                        .await;
                 }
                 Err(err) => {
                     if is_shutdown(&err) {
@@ -770,7 +897,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                         None => (WORKFLOW_FAILED.to_owned(), true),
                     };
                     if permanent || attempt == limits.session_start_attempts {
-                        self.remove_orphaned_sessions(&request, attempt).await?;
+                        self.remove_orphaned_sessions(id, &request, attempt).await?;
                         // The failure keeps the commit of a fetched head for the stop notice.
                         if fetched_head_commit(&err).is_some() {
                             return Err(session_fault_from(err));
@@ -840,31 +967,59 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         }
     }
 
-    /// Removes the sessions of the first `starts` start attempts of the run of `request`.
+    /// Tries once to remove the sessions of the first `starts` start attempts of the run of
+    /// `request`.
     ///
-    /// These are sessions the host created after their start was given up.
+    /// These are sessions the host created after their start was given up. A failure keeps the
+    /// start stored for the retry at the slot cleanup and logs it; a removed or absent session
+    /// drops its entry.
     async fn remove_orphaned_sessions(
-        &self,
+        &mut self,
+        id: SlotId,
         request: &SessionRequest,
         starts: i64,
     ) -> Result<(), Error> {
         for start in 1..=starts {
-            let mut orphan = request.clone();
-            orphan.start = start;
-            self.remove_orphaned_session(&orphan).await?;
+            let orphan = OrphanStart {
+                run: request.run,
+                start,
+            };
+            let stored = self
+                .slot(id)
+                .is_some_and(|slot| slot.state.orphans.contains(&orphan));
+            if !stored {
+                continue;
+            }
+            let request = orphan_request(request, orphan);
+            self.try_remove_orphan(id, orphan, &request).await?;
         }
         Ok(())
     }
 
-    /// Removes a session the host created after the client gave up on its start.
+    /// Makes one removal try for `orphan` of slot `id`, named by `request`.
     ///
-    /// The start failure stays the cause; a session that may still run is reported for manual
-    /// removal.
-    async fn remove_orphaned_session(&self, request: &SessionRequest) -> Result<(), Error> {
+    /// On success or when the host has no such session the entry is dropped and the slot
+    /// saved. On an error the entry stays stored for the retry at the slot cleanup and the
+    /// failure is logged; a shutdown is returned at once.
+    async fn try_remove_orphan(
+        &mut self,
+        id: SlotId,
+        orphan: OrphanStart,
+        request: &SessionRequest,
+    ) -> Result<(), Error> {
         let integration = &*self.engine.integration;
         let found = integration.find_session(&self.cancel, request).await;
-        let session = match found {
-            Ok(found) => found,
+        let removed: Result<(), Error> = match found {
+            Ok(Some(session)) => {
+                integration
+                    .remove_session_confirmed(&self.cancel, &session)
+                    .await
+            }
+            Ok(None) => Ok(()),
+            Err(err) => Err(err),
+        };
+        match removed {
+            Ok(()) => self.drop_orphan(id, orphan),
             Err(err) => {
                 let err = self.interrupted(err);
                 if is_shutdown(&err) {
@@ -877,51 +1032,9 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                     diagnostic = %diagnostic(Some(&err)),
                     "orphaned reviewer session cleanup failed"
                 );
-                return self
-                    .notify(
-                        &format!(
-                            "orphan/{}/{}/{}",
-                            request.reviewer.id, request.run, request.start
-                        ),
-                        Event::CleanupManual,
-                        &orphaned_session_message(request, error_code(&err)),
-                    )
-                    .await;
-            }
-        };
-        if let Some(session) = session {
-            let removed = integration
-                .remove_session_confirmed(&self.cancel, &session)
-                .await;
-            let removed = match removed {
-                Ok(()) => Ok(()),
-                Err(err) => Err(self.interrupted(err)),
-            };
-            let removed: Result<(), Error> = removed;
-            if let Err(err) = removed {
-                if is_shutdown(&err) {
-                    return Err(err);
-                }
-                tracing::warn!(
-                    review_id = %self.input.pull_request.review_id(),
-                    reviewer = %request.reviewer.id,
-                    error_code = %error_code(&err),
-                    diagnostic = %diagnostic(Some(&err)),
-                    "orphaned reviewer session cleanup failed"
-                );
-                return self
-                    .notify(
-                        &format!(
-                            "orphan/{}/{}/{}",
-                            request.reviewer.id, request.run, request.start
-                        ),
-                        Event::CleanupManual,
-                        &orphaned_session_message(request, error_code(&err)),
-                    )
-                    .await;
+                Ok(())
             }
         }
-        Ok(())
     }
 
     /// Reads the pull request again and fails when it moved away from the reviewed diff.
