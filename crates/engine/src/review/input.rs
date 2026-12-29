@@ -235,11 +235,11 @@ pub(crate) struct SlotState {
     /// The checked result of the verifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verification: Option<VerifierResult>,
-    /// Start attempts whose session may still be left on the host.
+    /// Starts whose session is not known to be the slot's session or gone.
     ///
-    /// Each entry is stored before the first removal try and dropped once its session is gone
-    /// or its failure is reported. The slot's request names the session with the entry's run
-    /// and start.
+    /// An entry is stored before its start is made and dropped when the session is the slot's
+    /// session, is gone, or its cleanup failure is reported. The slot's request names each
+    /// session with the entry's run and start.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) orphans: Vec<OrphanStart>,
 }
@@ -253,13 +253,13 @@ impl SlotState {
     }
 }
 
-/// A start attempt whose session may be left on the host.
+/// A start whose session is not known to be the slot's session or gone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, remote = "Self")]
 pub(crate) struct OrphanStart {
-    /// The run whose start attempt was given up.
+    /// The run of the start.
     pub(crate) run: i64,
-    /// The start attempt of `run` that may have created a session.
+    /// The start attempt of `run`.
     pub(crate) start: i64,
 }
 

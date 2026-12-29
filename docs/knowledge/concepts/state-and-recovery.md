@@ -247,9 +247,10 @@ attempts. A session that cannot be removed in those attempts raises
 `cleanup_manual`. The stored output is safe, so the review still completes.
 
 A session left by a start attempt that was given up is tried once when the start
-ends and removed with the same attempts when the reviewer finishes. Its start is
-stored with the slot, so a review resumed after a restart still removes it, and
-`cleanup_manual` is raised for it only after the last attempt.
+ends and removed with the same attempts when the reviewer finishes or the review
+stops. Its start is recorded with the slot before the start is made, so a review
+resumed after a restart still removes it, and `cleanup_manual` is raised for it
+only after the last attempt.
 
 To remove the session by hand, find it with the pohunek commands and remove it with
 `pohunek session rm`. The notification names the session and its host. The runbook

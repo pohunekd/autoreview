@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use autoreview_guard::{FieldKind, Lexicon};
 use autoreview_policy::{GuardField, Level, OnSuspect, Rule, RuleGuard};
@@ -617,6 +618,57 @@ async fn orphaned_start_cleanup_is_retried_and_reported_once_after_the_last_try(
             && count_notes(&notes, Level::Action, orphan_fragment) == 1,
         "attempts before={} after={attempts} expected={expected} notes={notes:?}",
         attempts_before.load(Ordering::SeqCst)
+    );
+    h.stop_engine().await;
+}
+
+/// A start recorded before it is made is removed after a restart even when the head moved
+/// before the review resumes (#623).
+#[tokio::test]
+async fn orphaned_start_created_before_a_restart_is_removed_after_the_head_moves() {
+    let mut h = start_harness(|config| {
+        config.session_start_retry = Duration::from_secs(5);
+    })
+    .await;
+    {
+        let mut state = h.fake.lock();
+        state.start_failure_leaves_session = true;
+        state.finding_sessions = true;
+        state
+            .start_failures
+            .push_back(("pohunek_request_failed".to_owned(), false));
+    }
+    let pr = integration_pull_request("claude/base", &sha("a"));
+    h.fake.open(pr.clone(), h.rule(&pr.repository));
+    h.poll_until("the failed start to leave its session", || {
+        h.fake.lock().sessions.len() == 1
+    })
+    .await;
+    let orphan_id = h
+        .fake
+        .lock()
+        .sessions
+        .keys()
+        .next()
+        .cloned()
+        .expect("the failed start left a session");
+    h.stop_engine().await;
+    let mut moved = pr.clone();
+    moved.head_sha = sha("c");
+    h.fake.open(moved, h.rule(&pr.repository));
+    let workflow_id = pr.workflow_id(0);
+    h.start();
+    h.wait_for("the review stopped by the moved head", || {
+        h.store
+            .get_review(&workflow_id)
+            .ok()
+            .flatten()
+            .is_some_and(|review| review.status == "completed")
+    })
+    .await;
+    assert!(
+        !h.fake.lock().sessions.contains_key(&orphan_id),
+        "the session left by the start before the restart must be removed: orphan={orphan_id}"
     );
     h.stop_engine().await;
 }

@@ -698,59 +698,73 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         let mut failures: Vec<SessionCleanupFailure> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         for id in ids {
-            let Some((reviewer_id, run, session, orphans)) = self.slot(*id).map(|slot| {
+            let Some((reviewer_id, run, session)) = self.slot(*id).map(|slot| {
                 (
                     slot.reviewer.id.clone(),
                     slot.state.run,
                     slot.state.session.clone(),
-                    slot.state.orphans.clone(),
                 )
             }) else {
                 continue;
             };
-            if session.is_none() && orphans.is_empty() {
+            let Some(session) = session else {
                 continue;
+            };
+            names.push(format!("{reviewer_id}-{run}"));
+            let reviewer = session.reviewer_id.clone();
+            let integration = &*self.engine.integration;
+            let cancel = &self.cancel;
+            let cleanup = self
+                .retry_cleanup(
+                    || {
+                        let session = session.clone();
+                        async move { integration.remove_session_confirmed(cancel, &session).await }
+                    },
+                    |attempt, err| {
+                        let code = cleanup_code(err);
+                        tracing::warn!(
+                            review_id = %review_id,
+                            reviewer = %reviewer,
+                            session_id = %session.session_id,
+                            host = %session.host,
+                            attempt = attempt,
+                            error_code = %code.as_str(),
+                            "reviewer session cleanup failed"
+                        );
+                    },
+                )
+                .await?;
+            if let Some(err) = cleanup {
+                failures.push(SessionCleanupFailure {
+                    code: cleanup_code(&err),
+                    session,
+                });
             }
-            if let Some(session) = session {
-                names.push(format!("{reviewer_id}-{run}"));
-                let reviewer = session.reviewer_id.clone();
-                let integration = &*self.engine.integration;
-                let cancel = &self.cancel;
-                let cleanup = self
-                    .retry_cleanup(
-                        || {
-                            let session = session.clone();
-                            async move {
-                                integration.remove_session_confirmed(cancel, &session).await
-                            }
-                        },
-                        |attempt, err| {
-                            let code = cleanup_code(err);
-                            tracing::warn!(
-                                review_id = %review_id,
-                                reviewer = %reviewer,
-                                session_id = %session.session_id,
-                                host = %session.host,
-                                attempt = attempt,
-                                error_code = %code.as_str(),
-                                "reviewer session cleanup failed"
-                            );
-                        },
-                    )
-                    .await?;
-                if let Some(err) = cleanup {
-                    failures.push(SessionCleanupFailure {
-                        code: cleanup_code(&err),
-                        session,
-                    });
-                }
-                if let Some(slot) = self.slot_mut(*id) {
-                    slot.state.session = None;
-                    let saved = slot.clone();
-                    self.save_slot(&saved)?;
-                }
+            if let Some(slot) = self.slot_mut(*id) {
+                slot.state.session = None;
+                let saved = slot.clone();
+                self.save_slot(&saved)?;
             }
-            let Some(template) = self.slot(*id).map(|slot| slot.request.clone()) else {
+        }
+        if !failures.is_empty() {
+            names.sort();
+            let message = session_cleanup_failed_message(
+                &self.input.pull_request,
+                &failures,
+                limits.session_cleanup_attempts,
+            );
+            self.notify(
+                &format!("cleanup/{}", names.join(",")),
+                Event::CleanupManual,
+                &message,
+            )
+            .await?;
+        }
+        for id in ids {
+            let Some((orphans, template)) = self
+                .slot(*id)
+                .map(|slot| (slot.state.orphans.clone(), slot.request.clone()))
+            else {
                 continue;
             };
             for orphan in orphans {
@@ -799,21 +813,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         if !self.sessions_open() {
             self.set_cleanup_pending(false)?;
         }
-        if failures.is_empty() {
-            return Ok(());
-        }
-        names.sort();
-        let message = session_cleanup_failed_message(
-            &self.input.pull_request,
-            &failures,
-            limits.session_cleanup_attempts,
-        );
-        self.notify(
-            &format!("cleanup/{}", names.join(",")),
-            Event::CleanupManual,
-            &message,
-        )
-        .await
+        Ok(())
     }
 
     /// Starts the session of slot `id`, retrying transient start failures inside the review.
@@ -833,13 +833,18 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         let mut start = state.start.max(1);
         while start <= limits.session_start_attempts {
             let attempt = start;
-            if let Some(slot) = self.slot_mut(id)
-                && slot.state.start != attempt
-            {
+            if let Some(slot) = self.slot_mut(id) {
+                let mut changed = slot.state.start != attempt;
                 slot.state.start = attempt;
-                let saved = slot.clone();
-                self.save_slot(&saved)?;
+                let stored = slot.state.orphans.len();
+                store_orphans(&mut slot.state.orphans, request.run, 1..=attempt);
+                changed |= slot.state.orphans.len() != stored;
+                if changed {
+                    let saved = slot.clone();
+                    self.save_slot(&saved)?;
+                }
             }
+            self.set_cleanup_pending(true)?;
             request.start = attempt;
             request.fetch_head = self.fetches_head(&request).await;
             let integration = &*self.engine.integration;
@@ -859,12 +864,10 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                     };
                     if let Some(slot) = self.slot_mut(id) {
                         slot.state.orphans.retain(|stored| *stored != current);
-                        store_orphans(&mut slot.state.orphans, request.run, 1..attempt);
                         slot.state.session = Some(session);
                         let saved = slot.clone();
                         self.save_slot(&saved)?;
                     }
-                    self.set_cleanup_pending(true)?;
                     return self
                         .remove_orphaned_sessions(id, &request, attempt - 1)
                         .await;
@@ -894,12 +897,6 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                         None => (WORKFLOW_FAILED.to_owned(), true),
                     };
                     if permanent || attempt == limits.session_start_attempts {
-                        if let Some(slot) = self.slot_mut(id) {
-                            store_orphans(&mut slot.state.orphans, request.run, 1..=attempt);
-                            let saved = slot.clone();
-                            self.save_slot(&saved)?;
-                        }
-                        self.set_cleanup_pending(true)?;
                         self.remove_orphaned_sessions(id, &request, attempt).await?;
                         // The failure keeps the commit of a fetched head for the stop notice.
                         if fetched_head_commit(&err).is_some() {

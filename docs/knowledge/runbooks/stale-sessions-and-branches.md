@@ -47,9 +47,10 @@ is raised for a finished review, and a session that still runs a review is not
 a leftover. If a session is still running, check its output before you remove it.
 
 A session left by a start attempt that timed out is removed when its reviewer
-finishes, with the same attempts and wait, and `cleanup_manual` is raised for it
-only after the last attempt. A restart keeps the stored start, so the resumed
-review still removes the session.
+finishes or the review stops, with the same attempts and wait, and
+`cleanup_manual` is raised for it only after the last attempt. The start is
+recorded in the slot before the session start, so a resumed review after a
+restart still removes the session.
 
 ## Remove leftover branches
 
