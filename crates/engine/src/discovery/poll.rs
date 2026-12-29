@@ -201,6 +201,8 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
             self.apply_force(cancel, &mut state, &present, &history, force, now)?;
         }
         let mut dispatches = Vec::new();
+        // Reviews that failed before their start, logged once the pass is stored.
+        let mut failed_starts = Vec::new();
         // The dispatches of this pass are stored at its end, so the author limit counts them here.
         let mut pass_starts = PassStarts::new();
         // A host that fails once is not asked again in this pass, so it costs one timeout; each
@@ -421,11 +423,8 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
                         )
                         .map_err(schedule_error)?;
                         if decision.record.phase == phase::FAILED {
-                            tracing::warn!(
-                                review_id = %pr.review_id(),
-                                error_code = %decision.record.error_code,
-                                "review failed before its start"
-                            );
+                            failed_starts
+                                .push((pr.review_id(), decision.record.error_code.clone()));
                         }
                         let message = scheduler::notification(&target, &decision.record);
                         notices.push(self.notice(record_event(&decision.record), key, message)?);
@@ -495,6 +494,13 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
             }
             self.store.save_discovery(transaction, &state)
         })?;
+        for (review_id, error_code) in &failed_starts {
+            tracing::warn!(
+                review_id = %review_id,
+                error_code = %error_code,
+                "review failed before its start"
+            );
+        }
         Ok(Pass {
             result,
             notices,
