@@ -182,6 +182,8 @@ pub(crate) struct FakeState {
     pub(crate) start_failure_leaves_session: bool,
     /// Removal attempts of each session, by session ID.
     pub(crate) removal_attempts: BTreeMap<String, usize>,
+    /// Session ID whose next removal cancels the review token, as a shutdown does.
+    pub(crate) cancel_removal_of: Option<String>,
     /// Whether a session lookup finds the live session that carries the request's name.
     pub(crate) finding_sessions: bool,
     /// The hook report of every host; `None` reports the switch and no host script.
@@ -678,6 +680,15 @@ impl Integrations for FakeIntegration {
             .removal_attempts
             .entry(session.session_id.clone())
             .or_insert(0) += 1;
+        if state.cancel_removal_of.as_deref() == Some(session.session_id.as_str()) {
+            state.cancel_removal_of = None;
+            cancel.cancel();
+            return ready(Err(Error::workflow(
+                WORKFLOW_FAILED,
+                false,
+                Some("context canceled".into()),
+            )));
+        }
         if state.keeping_sessions {
             return ready(Err(Error::workflow(WORKFLOW_FAILED, false, None)));
         }

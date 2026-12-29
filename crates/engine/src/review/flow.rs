@@ -362,7 +362,11 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
     /// Returns the slot of `reviewer` with its stored progress, or its first progress.
     ///
     /// The prompt of the verifier is empty here: it depends on the combined findings.
-    pub(super) fn new_slot(&self, reviewer: Reviewer, prompt: String) -> Result<ReviewerSlot, Error> {
+    pub(super) fn new_slot(
+        &self,
+        reviewer: Reviewer,
+        prompt: String,
+    ) -> Result<ReviewerSlot, Error> {
         let request = SessionRequest {
             pull_request: self.input.pull_request.clone(),
             route: self.input.route.clone(),
@@ -391,23 +395,33 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         })
     }
 
-    /// Adds a slot with its stored progress for every input slot the review does not hold yet.
+    /// Adds a slot with its stored progress for every input slot the review does not hold yet
+    /// and whose stored state has an open session or an orphaned start.
     ///
     /// A failure before the slots are built still cleans up the sessions and orphaned starts
-    /// stored under the input's slot keys.
+    /// stored under the input's slot keys. A slot added here never runs a reviewer.
     pub(super) fn load_missing_slots(&mut self) -> Result<(), Error> {
         for reviewer in self.input.reviewers.clone() {
-            if self.slots.iter().any(|slot| slot.reviewer.id == reviewer.id) {
+            if self
+                .slots
+                .iter()
+                .any(|slot| slot.reviewer.id == reviewer.id)
+            {
                 continue;
             }
             let slot = self.new_slot(reviewer, String::new())?;
-            self.slots.push(slot);
+            if slot.state.has_open_sessions() {
+                self.slots.push(slot);
+            }
         }
         if self.verifier.is_none()
             && self.input.verifies()
             && let Some(reviewer) = verifier_reviewer(&self.input)
         {
-            self.verifier = Some(self.new_slot(reviewer, String::new())?);
+            let slot = self.new_slot(reviewer, String::new())?;
+            if slot.state.has_open_sessions() {
+                self.verifier = Some(slot);
+            }
         }
         Ok(())
     }

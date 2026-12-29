@@ -656,8 +656,9 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         L: FnMut(i64, &Error),
     {
         let limits = self.limits().clone();
+        let attempts = limits.session_cleanup_attempts.max(1);
         let mut last = None;
-        for attempt in 1..=limits.session_cleanup_attempts {
+        for attempt in 1..=attempts {
             match try_once().await {
                 Ok(()) => return Ok(None),
                 Err(err) => {
@@ -667,7 +668,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                     }
                     on_failure(attempt, &err);
                     last = Some(err);
-                    if attempt < limits.session_cleanup_attempts {
+                    if attempt < attempts {
                         self.sleep(wait_of(milliseconds(limits.session_cleanup_retry_ms)))
                             .await?;
                     }
@@ -691,11 +692,18 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
     ///
     /// A session the host keeps is reported for manual removal and the review goes on: its
     /// output is stored, so the session holds nothing. The slot keeps a failed session stored
-    /// until the notice is sent, so a restart retries the removal and reports it. Each orphan
-    /// that stays after its last try is reported once under its own key and dropped.
+    /// until the notice is sent, so a restart retries the removal and reports it. A stop between
+    /// the notice and the save can send the notice a second time, with the names that are left;
+    /// a notice is never lost to avoid a duplicate. Each orphan that stays after its last try is
+    /// reported once under its own key and dropped.
     pub(crate) async fn remove_sessions(&mut self, ids: &[SlotId]) -> Result<(), Error> {
         self.load_missing_slots()?;
         let limits = self.limits().clone();
+        let attempts = limits.session_cleanup_attempts.max(1);
+        let cleanup_level = self
+            .input
+            .level(Event::CleanupManual)
+            .unwrap_or(Level::Action);
         let review_id = self.input.pull_request.review_id();
         let mut failures: Vec<SessionCleanupFailure> = Vec::new();
         let mut failed: Vec<SlotId> = Vec::new();
@@ -753,14 +761,12 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         }
         if !failures.is_empty() {
             names.sort();
-            let message = session_cleanup_failed_message(
-                &self.input.pull_request,
-                &failures,
-                limits.session_cleanup_attempts,
-            );
-            self.notify(
+            let message =
+                session_cleanup_failed_message(&self.input.pull_request, &failures, attempts);
+            self.notify_at(
                 &format!("cleanup/{}", names.join(",")),
                 Event::CleanupManual,
+                cleanup_level.clone(),
                 &message,
             )
             .await?;
@@ -812,9 +818,10 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                     )
                     .await?;
                 if let Some(err) = cleanup {
-                    self.notify(
+                    self.notify_at(
                         &format!("orphan/{}/{}/{}", reviewer, orphan.run, orphan.start),
                         Event::CleanupManual,
+                        cleanup_level.clone(),
                         &orphaned_session_message(&request, error_code(&err)),
                     )
                     .await?;
