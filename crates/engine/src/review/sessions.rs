@@ -690,12 +690,15 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
     /// Removes the sessions of the slots `ids` and their stored orphans with bounded attempts.
     ///
     /// A session the host keeps is reported for manual removal and the review goes on: its
-    /// output is stored, so the session holds nothing. Each orphan that stays after its last
-    /// try is reported once under its own key and dropped.
+    /// output is stored, so the session holds nothing. The slot keeps a failed session stored
+    /// until the notice is sent, so a restart retries the removal and reports it. Each orphan
+    /// that stays after its last try is reported once under its own key and dropped.
     pub(crate) async fn remove_sessions(&mut self, ids: &[SlotId]) -> Result<(), Error> {
+        self.load_missing_slots()?;
         let limits = self.limits().clone();
         let review_id = self.input.pull_request.review_id();
         let mut failures: Vec<SessionCleanupFailure> = Vec::new();
+        let mut failed: Vec<SlotId> = Vec::new();
         let mut names: Vec<String> = Vec::new();
         for id in ids {
             let Some((reviewer_id, run, session)) = self.slot(*id).map(|slot| {
@@ -739,6 +742,8 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                     code: cleanup_code(&err),
                     session,
                 });
+                failed.push(*id);
+                continue;
             }
             if let Some(slot) = self.slot_mut(*id) {
                 slot.state.session = None;
@@ -759,6 +764,13 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
                 &message,
             )
             .await?;
+            for id in failed {
+                if let Some(slot) = self.slot_mut(id) {
+                    slot.state.session = None;
+                    let saved = slot.clone();
+                    self.save_slot(&saved)?;
+                }
+            }
         }
         for id in ids {
             let Some((orphans, template)) = self
@@ -1079,6 +1091,7 @@ impl<I: Integrations, C: Clock> Review<'_, I, C> {
         if is_shutdown(&cause) {
             return Err(cause);
         }
+        self.load_missing_slots()?;
         let ids = self.all_slots();
         self.remove_sessions(&ids).await?;
         let code = error_code(&cause).to_owned();
