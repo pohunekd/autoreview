@@ -379,7 +379,7 @@ How reviewer sessions are named, started, read and cleaned up.
 | `timeout_seconds` | Longest time one reviewer session may run |
 | `output_poll_seconds` | How often a running session's output is read |
 | `start_max_attempts`, `start_retry_seconds` | Session start attempts inside one review; each attempt gets its own branch |
-| `cleanup_max_attempts`, `cleanup_retry_seconds` | Session removal attempts; after them the event `cleanup_manual` is raised |
+| `cleanup_max_attempts`, `cleanup_retry_seconds` | Session removal attempts per stored session, also retried after a restart; after them the event `cleanup_manual` is raised |
 | `reviewer_run_max_attempts`, `reviewer_run_retry_seconds` | Fresh sessions for a reviewer whose output was unusable |
 | `terminal_cols`, `terminal_rows` | PTY size of reviewer sessions |
 | `output_max_bytes`, `output_chunk_bytes`, `output_wait_ms` | Bounds for reading session output |

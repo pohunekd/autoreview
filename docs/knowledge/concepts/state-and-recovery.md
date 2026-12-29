@@ -245,6 +245,12 @@ When a reviewer's output is stored, its session is removed. Removal is retried u
 to `session.cleanup_max_attempts`, waiting `session.cleanup_retry_seconds` between
 attempts. A session that cannot be removed in those attempts raises
 `cleanup_manual`. The stored output is safe, so the review still completes.
+A failed session stays stored until its `cleanup_manual` notice is sent, so a stop
+before the notice retries the removal and reports the session after the restart.
+A review that fails before it loads its slots still removes every stored session
+and orphaned start, or reports it with `cleanup_manual`, before it completes as
+failed. `cleanup_pending` clears only when no stored slot holds an open session or
+an orphan.
 
 A session left by a start attempt that was given up is tried once when the start
 ends and removed with the same attempts when the reviewer finishes or the review

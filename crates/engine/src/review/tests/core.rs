@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use autoreview_guard::{FieldKind, Lexicon};
@@ -25,7 +25,7 @@ use crate::model::review::Decision;
 use crate::model::{GuardOutcome, PullRequest, PullRequestText};
 use crate::protocol::claude::CLAUDE_RESULT_PROTOCOL;
 use crate::protocol::fixtures::sha;
-use crate::review::input::STEP_GUARD;
+use crate::review::input::{SLOT_STATE_PREFIX, STEP_GUARD, SlotState};
 use crate::store::ReviewFilter;
 use crate::testing::fake::{count_notes, reviewer_output};
 use crate::testing::harness::{Harness, integration_pull_request, start_harness};
@@ -325,6 +325,13 @@ fn head_unavailable_output() -> String {
         "refusal": "head_unavailable",
     });
     format!("{refusal}\n")
+}
+
+/// Returns the stored state of the slot of `reviewer` in `workflow_id`.
+fn stored_slot(h: &Harness, workflow_id: &str, reviewer: &str) -> Option<SlotState> {
+    h.store
+        .get_state::<SlotState>(workflow_id, &format!("{SLOT_STATE_PREFIX}{reviewer}"))
+        .expect("the slot state reads")
 }
 
 /// Returns the failure codes of the reviews of `pr`, oldest first; a success is empty.
@@ -691,6 +698,207 @@ async fn orphaned_start_created_before_a_restart_is_removed_after_the_head_moves
     assert!(
         !h.fake.lock().sessions.contains_key(&orphan_id),
         "the session left by the start before the restart must be removed: orphan={orphan_id}"
+    );
+    h.stop_engine().await;
+}
+
+/// A resumed review that fails before its slots are loaded cleans up every stored session and
+/// orphaned start and completes as failed (#628).
+#[tokio::test]
+async fn early_failure_after_a_restart_cleans_up_stored_sessions_and_orphans() {
+    let changed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&changed);
+    let mut h = start_harness(move |config| {
+        if flag.load(Ordering::SeqCst) {
+            config.github_host = "github.example".to_owned();
+        }
+    })
+    .await;
+    h.set_output(|_| String::new());
+    {
+        let mut state = h.fake.lock();
+        state.start_failure_leaves_session = true;
+        state.finding_sessions = true;
+        state.keeping_sessions = true;
+        state
+            .start_failures
+            .push_back(("pohunek_request_failed".to_owned(), false));
+    }
+    let pr = integration_pull_request("claude/base", &sha("a"));
+    let workflow_id = pr.workflow_id(0);
+    h.fake.open(pr.clone(), h.rule(&pr.repository));
+    h.poll_until("the stored session and orphaned start", || {
+        let both_started = h.fake.lock().sessions.len() == 2;
+        both_started
+            && stored_slot(&h, &workflow_id, "opus")
+                .is_some_and(|slot| slot.session.is_some() && !slot.orphans.is_empty())
+    })
+    .await;
+    let session_ids: Vec<String> = h.fake.lock().sessions.keys().cloned().collect();
+    assert_eq!(
+        session_ids.len(),
+        2,
+        "the failed start left one session and the retry one"
+    );
+    h.stop_engine().await;
+    h.fake.lock().keeping_sessions = false;
+    changed.store(true, Ordering::SeqCst);
+    h.start();
+    h.wait_for("the resumed review invalidated by the changed host", || {
+        h.store
+            .get_review(&workflow_id)
+            .ok()
+            .flatten()
+            .is_some_and(|review| review.status == "completed")
+    })
+    .await;
+    let remaining: Vec<String> = h.fake.lock().sessions.keys().cloned().collect();
+    let review = h
+        .store
+        .get_review(&workflow_id)
+        .expect("the review reads")
+        .expect("the review stays");
+    let slot_clear =
+        stored_slot(&h, &workflow_id, "opus").is_some_and(|slot| !slot.has_open_sessions());
+    assert!(
+        review_failures(&h, &pr) == ["review_input_invalid"]
+            && remaining.is_empty()
+            && !review.cleanup_pending
+            && slot_clear,
+        "failures={:?} remaining={remaining:?} sessions={session_ids:?} pending={} \
+         slot_clear={slot_clear}",
+        review_failures(&h, &pr),
+        review.cleanup_pending
+    );
+    h.stop_engine().await;
+}
+
+/// A stop during the cleanup of a later slot keeps the failed session of an earlier slot stored,
+/// so the resumed review retries it and reports both slots with one notice (#628).
+#[tokio::test]
+async fn session_cleanup_retried_after_a_restart_reports_both_slots() {
+    let mut h = start_harness(|_| {}).await;
+    h.set_output(|_| String::new());
+    h.fake.lock().keeping_sessions = true;
+    let pr = integration_pull_request("acme/widget", &sha("a"));
+    let workflow_id = pr.workflow_id(0);
+    h.fake.open(pr.clone(), h.rule(&pr.repository));
+    h.poll_until("both reviewer sessions stored", || {
+        let both_started = h.fake.lock().sessions.len() == 2;
+        both_started
+            && ["opus", "sonnet"].iter().all(|reviewer| {
+                stored_slot(&h, &workflow_id, reviewer).is_some_and(|slot| slot.session.is_some())
+            })
+    })
+    .await;
+    let ids: Vec<(String, String)> = {
+        let state = h.fake.lock();
+        state
+            .sessions
+            .iter()
+            .map(|(id, request)| (request.reviewer.id.clone(), id.clone()))
+            .collect()
+    };
+    let session_id = |reviewer: &str| {
+        ids.iter()
+            .find(|(id, _)| id == reviewer)
+            .map(|(_, session)| session.clone())
+            .unwrap_or_else(|| panic!("the {reviewer} session is open"))
+    };
+    let opus_id = session_id("opus");
+    let sonnet_id = session_id("sonnet");
+    h.fake.lock().cancel_removal_of = Some(sonnet_id.clone());
+    let mut moved = pr.clone();
+    moved.head_sha = sha("c");
+    h.fake.open(moved, h.rule(&pr.repository));
+    let expected = usize::try_from(h.config().session_cleanup_attempts)
+        .expect("the cleanup attempt limit fits usize");
+    h.wait_for("the stop during the cleanup of the second slot", || {
+        let state = h.fake.lock();
+        state.cancel_removal_of.is_none()
+            && state.removal_attempts.get(&opus_id).copied() == Some(expected)
+            && state.removal_attempts.get(&sonnet_id).copied() == Some(1)
+    })
+    .await;
+    h.stop_engine().await;
+    let both_open_after_stop = {
+        let state = h.fake.lock();
+        state.sessions.contains_key(&opus_id) && state.sessions.contains_key(&sonnet_id)
+    };
+    let open_slots_after_stop = ["opus", "sonnet"].iter().all(|reviewer| {
+        stored_slot(&h, &workflow_id, reviewer).is_some_and(|slot| slot.has_open_sessions())
+    });
+    let pending_after_stop = h
+        .store
+        .get_review(&workflow_id)
+        .expect("the review reads")
+        .expect("the review stays")
+        .cleanup_pending;
+    assert!(
+        both_open_after_stop && open_slots_after_stop && pending_after_stop,
+        "sessions open={both_open_after_stop} slots open={open_slots_after_stop} \
+         pending={pending_after_stop}"
+    );
+    h.start();
+    h.wait_for("the resumed review stopped by the moved head", || {
+        h.store
+            .get_review(&workflow_id)
+            .ok()
+            .flatten()
+            .is_some_and(|review| review.status == "completed")
+    })
+    .await;
+    let (attempts_opus, attempts_sonnet, both_open, cleanup_notes) = {
+        let state = h.fake.lock();
+        let notes = state
+            .notes
+            .iter()
+            .filter(|note| {
+                note.level == Level::Action
+                    && note
+                        .message
+                        .contains("Pohunek could not remove reviewer sessions")
+            })
+            .map(|note| note.message.clone())
+            .collect::<Vec<_>>();
+        (
+            state
+                .removal_attempts
+                .get(&opus_id)
+                .copied()
+                .unwrap_or_default(),
+            state
+                .removal_attempts
+                .get(&sonnet_id)
+                .copied()
+                .unwrap_or_default(),
+            state.sessions.contains_key(&opus_id) && state.sessions.contains_key(&sonnet_id),
+            notes,
+        )
+    };
+    let review = h
+        .store
+        .get_review(&workflow_id)
+        .expect("the review reads")
+        .expect("the review stays");
+    let closed_slots = ["opus", "sonnet"].iter().all(|reviewer| {
+        stored_slot(&h, &workflow_id, reviewer).is_some_and(|slot| !slot.has_open_sessions())
+    });
+    assert!(
+        review_failures(&h, &pr) == ["head_changed"]
+            && attempts_opus == expected * 2
+            && attempts_sonnet == expected + 1
+            && both_open
+            && closed_slots
+            && cleanup_notes.len() == 1
+            && cleanup_notes[0].contains(&opus_id)
+            && cleanup_notes[0].contains(&sonnet_id)
+            && !review.cleanup_pending,
+        "failures={:?} opus_attempts={attempts_opus} sonnet_attempts={attempts_sonnet} \
+         expected={expected} open={both_open} closed_slots={closed_slots} \
+         notes={cleanup_notes:?} pending={}",
+        review_failures(&h, &pr),
+        review.cleanup_pending
     );
     h.stop_engine().await;
 }
