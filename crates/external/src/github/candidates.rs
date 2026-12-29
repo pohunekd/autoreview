@@ -263,6 +263,7 @@ fn classify(
                 rule: rule.clone(),
                 author_class: None,
                 authors: Some(authors.clone()),
+                schedule: None,
             });
             Ok(())
         }

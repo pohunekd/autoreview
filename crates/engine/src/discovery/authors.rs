@@ -5,12 +5,15 @@
 use std::collections::BTreeMap;
 
 use autoreview_policy::{AuthorClass, AuthorType, Authors, Permission, Untrusted};
+use autoreview_schedule::phase;
 use tokio_util::sync::CancellationToken;
 
 use crate::engine::{Clock, Engine};
 use crate::error::{Error, error_code};
 use crate::integrations::Integrations;
-use crate::model::{Candidate, ClassifiedCandidates, RejectedCandidate, SkippedCandidate};
+use crate::model::{
+    Candidate, CandidateSchedule, ClassifiedCandidates, RejectedCandidate, SkippedCandidate,
+};
 
 /// Step name of the candidate search in the retry log.
 const STEP_LIST_CANDIDATES: &str = "list_candidates";
@@ -67,15 +70,33 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
     /// trusted and the other candidates go on; the next pass reads it again. The trust section
     /// is the candidate's own, from the policy match that gave its rule.
     ///
+    /// Each candidate whose stored schedule record of the same head and review request is
+    /// `failed` carries that phase and error code in `schedule`.
+    ///
     /// # Errors
     ///
-    /// Returns the search error when every credential fails, and the error of a search or a
-    /// permission read after a cancel.
+    /// Returns the search error when every credential fails, the error of a search or a
+    /// permission read after a cancel, and the error of the store.
     pub async fn list_classified(
         &self,
         cancel: &CancellationToken,
     ) -> Result<ClassifiedCandidates, Error> {
-        self.classify_listed(cancel, false).await
+        let mut listed = self.classify_listed(cancel, false).await?;
+        let state = self.store.load_discovery()?;
+        for candidate in &mut listed.candidates {
+            let pr = &candidate.pull_request;
+            let identity = pr.target().identity();
+            if let Some(record) = state.schedule.get(&pr.key())
+                && record.identity == identity
+                && record.phase == phase::FAILED
+            {
+                candidate.schedule = Some(CandidateSchedule {
+                    phase: record.phase.clone(),
+                    error_code: record.error_code.clone(),
+                });
+            }
+        }
+        Ok(listed)
     }
 
     /// Lists and classifies as [`Engine::list_classified`]; `retried` adds the step retries.
@@ -228,6 +249,7 @@ mod tests {
             },
             author_class: None,
             authors: None,
+            schedule: None,
         }
     }
 

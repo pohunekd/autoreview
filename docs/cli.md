@@ -725,8 +725,10 @@ store as `reviews` does (an empty one is created when none exists), but writes
 no state.
 
 - `candidates`: each pull request with its `author_class` (`trusted` or
-  `untrusted`) and the `rule` it would run under; for an untrusted author that is
-  the rule of the `untrusted` section.
+  `untrusted`), the `rule` it would run under, and, when its stored schedule record
+  of the same head and review request is `failed`, a `schedule` object with `phase`
+  and `error_code`; for an untrusted author the rule is the one of the `untrusted`
+  section.
 - `rejected`: pull requests whose data or author permission read was refused,
   that request their review only from a team (`review_requested_from_team`), or
   whose read failed permanently (for example `github_read_forbidden`), with the

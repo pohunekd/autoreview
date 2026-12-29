@@ -192,6 +192,7 @@ impl<I: Integrations + Send + Sync, C: Clock> Engine<EvalIntegration<I>, C> {
             rule: rule.clone(),
             author_class: Some(AuthorClass::Trusted),
             authors: None,
+            schedule: None,
         };
         let scope = ReviewScope {
             mode: SCOPE_FULL.to_owned(),

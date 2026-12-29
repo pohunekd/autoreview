@@ -25,9 +25,9 @@ pub use ids::{
 };
 #[doc(inline)]
 pub use pull_request::{
-    Candidate, CandidateList, ClassifiedCandidates, NotesHandoff, PriorFinding, ProjectRoute,
-    PullRequest, REJECTED_CANDIDATE_CODES, RejectedCandidate, ReviewInput, ReviewScope, RunLimits,
-    SkippedCandidate,
+    Candidate, CandidateList, CandidateSchedule, ClassifiedCandidates, NotesHandoff, PriorFinding,
+    ProjectRoute, PullRequest, REJECTED_CANDIDATE_CODES, RejectedCandidate, ReviewInput,
+    ReviewScope, RunLimits, SkippedCandidate,
 };
 #[doc(inline)]
 pub use review::{

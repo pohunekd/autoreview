@@ -81,6 +81,18 @@ pub struct Candidate {
     /// Not serialized: `rule` and `author_class` show its effect in the `candidates` output.
     #[serde(skip)]
     pub authors: Option<Authors>,
+    /// The stored schedule of this head when it is `failed`; only the `candidates` command sets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<CandidateSchedule>,
+}
+
+/// The stored failed schedule of a candidate pull request head.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct CandidateSchedule {
+    /// The schedule phase, `failed`.
+    pub phase: String,
+    /// The error code of the failure.
+    pub error_code: String,
 }
 
 /// Read error codes of a pull request that the candidate search reports as rejected.

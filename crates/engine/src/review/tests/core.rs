@@ -13,6 +13,7 @@ use autoreview_schedule::scheduler::{AUTHOR_LIMIT_REACHED, HEAD_FETCH_MISMATCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 use crate::config::{Config, Credential, Credentials, RouteOverride, TextGuard};
 use crate::engine::STEP_ARTIFACT;
@@ -286,6 +287,27 @@ async fn untrusted_author_reviews_run_only_on_the_untrusted_route() {
                 .is_err_and(|err| err.to_string() == "review_retry_not_dispatched"),
         "sessions={sessions:?} started={} failed={failed:?} retried={retried:?}",
         started.len()
+    );
+    let listed = h
+        .engine
+        .list_classified(&CancellationToken::new())
+        .await
+        .expect("the candidates list");
+    let schedule = |pr: &PullRequest| {
+        listed
+            .candidates
+            .iter()
+            .find(|candidate| candidate.pull_request.key() == pr.key())
+            .and_then(|candidate| candidate.schedule.clone())
+    };
+    assert!(
+        listed.candidates.len() == 3
+            && schedule(&unrouted).is_some_and(|item| {
+                item.phase == "failed" && item.error_code == "project_route_not_found"
+            })
+            && schedule(&maintainer).is_none()
+            && schedule(&stranger).is_none(),
+        "listed={listed:?}"
     );
     h.stop_engine().await;
 }

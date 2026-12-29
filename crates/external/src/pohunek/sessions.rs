@@ -20,7 +20,7 @@ use autoreview_go_compat::{null_default, null_entries};
 use autoreview_schedule::diagnostic::{
     SessionLoss, SessionWarning, fetch_failure, head_fetch_failure,
 };
-use autoreview_schedule::metadata::{WorkSession, metadata_args, work_link_id};
+use autoreview_schedule::metadata::{WORK_LINK_ID_KEY, WorkSession, metadata_args, work_link_id};
 use autoreview_schedule::scheduler::HEAD_FETCH_MISMATCH;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
@@ -151,7 +151,7 @@ pub(crate) fn request_session_list_arguments(host: &str, request: &SessionReques
     let mut arguments = session_list_arguments(host);
     arguments.push("--meta-eq".to_owned());
     arguments.push(format!(
-        "work.link.id={}",
+        "{WORK_LINK_ID_KEY}={}",
         work_link_id(&pull_request.repository, pull_request.number)
     ));
     arguments
