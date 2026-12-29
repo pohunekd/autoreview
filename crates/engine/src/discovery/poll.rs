@@ -420,6 +420,13 @@ impl<I: Integrations, C: Clock> Engine<I, C> {
                             &self.config.schedule,
                         )
                         .map_err(schedule_error)?;
+                        if decision.record.phase == phase::FAILED {
+                            tracing::warn!(
+                                review_id = %pr.review_id(),
+                                error_code = %decision.record.error_code,
+                                "review failed before its start"
+                            );
+                        }
                         let message = scheduler::notification(&target, &decision.record);
                         notices.push(self.notice(record_event(&decision.record), key, message)?);
                     }

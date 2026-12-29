@@ -59,6 +59,9 @@ pub fn is_valid_session_group(group: &str) -> bool {
     }
 }
 
+/// The `session new --meta` key that joins a session to its pull request.
+pub const WORK_LINK_ID_KEY: &str = "work.link.id";
+
 /// Returns the `work.link.id` metadata value of a pull request, `owner/name#number`.
 pub fn work_link_id(repository: &str, number: i64) -> String {
     format!("{repository}#{number}")
@@ -99,7 +102,7 @@ pub fn metadata_args(session: &WorkSession, group: &str) -> Result<Vec<String>, 
     push("work.link.provider", "github");
     push("work.link.kind", "pull_request");
     push(
-        "work.link.id",
+        WORK_LINK_ID_KEY,
         &work_link_id(&session.repository, session.number),
     );
     push("work.link.url", &session.url);

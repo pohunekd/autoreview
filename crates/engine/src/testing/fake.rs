@@ -260,6 +260,7 @@ impl FakeIntegration {
                 rule,
                 author_class: None,
                 authors,
+                schedule: None,
             },
         );
         state.current.insert(key.clone(), pr);
