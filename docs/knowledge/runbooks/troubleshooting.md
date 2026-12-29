@@ -144,6 +144,11 @@ out.
 
 If the pull request is a candidate but no review appears, run
 `autoreview review --repository <owner/repo> <number>` and read its state.
+`autoreview candidates` shows a `schedule` field with `phase` and `error_code`
+when the stored schedule record of the same head and review request is
+`failed`. A review that failed before its start, because no review host can
+route it, is logged once at warning level as `review failed before its start`
+with the same `review_id` and `error_code`.
 
 ## Route errors
 
